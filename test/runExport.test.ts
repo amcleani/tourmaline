@@ -1,6 +1,7 @@
 import type { Annotation } from "../src/annotations/types";
 
 // A vault of notes in memory; a note's "sha256" is a version counter.
+// (FILE is hoisted with the mock: it names the file chosen outside the vault.)
 const notes = new Map<string, { text: string; version: number }>();
 const state = new Map<string, string>();
 const images: string[] = [];
@@ -20,6 +21,20 @@ vi.mock("../src/platform", () => ({
     return `${folder}/${name}`;
   }),
   findBlockLinks: vi.fn(async (_vault: string, ids: string[]) => links.filter((l) => ids.includes(l.blockId))),
+  // A file chosen outside the vault: kept under its absolute path.
+  readExportFile: vi.fn(async () => {
+    const n = notes.get(FILE);
+    return n ? { text: n.text, sha256: String(n.version) } : null;
+  }),
+  writeExportFile: vi.fn(async (_work: string, text: string, expected: string | null) => {
+    const n = notes.get(FILE);
+    if ((n ? String(n.version) : null) !== expected) throw new Error("changed");
+    notes.set(FILE, { text, version: (n?.version ?? 0) + 1 });
+  }),
+  exportImageBeside: vi.fn(async (_work: string, _id: string, name: string) => {
+    images.push(`beside/${name}`);
+    return name;
+  }),
   getState: vi.fn(async (key: string) => state.get(key) ?? null),
   setState: vi.fn(async (key: string, value: string) => void state.set(key, value)),
 }));
@@ -64,6 +79,7 @@ const highlight = (n: number, extra: Partial<Annotation> = {}): Annotation => ({
 });
 
 const PATH = "Obsidian/Library/@Goodman2023GG.md";
+const FILE = "D:/Reading/Grounding notes.md";
 let asked: ExportQuestion[] = [];
 let answer = true;
 const job = (annotations: Annotation[]): ExportJob => ({
@@ -290,5 +306,46 @@ describe("the export record", () => {
     const after = (await loadExportRecord("w", PATH))!;
     expect(after.exportedAt).toBe(record.exportedAt);
     expect(Object.keys(after.blocks)).toEqual(["hl-000001", "hl-000002", "hl-000003"]);
+  });
+});
+
+describe("exporting to a file of the user's choice", () => {
+  const area = (n: number): Annotation => ({ ...highlight(n), kind: "area", quote: null, imagePath: `attachments/id-${n}.png` });
+  const toFile = (annotations: Annotation[]) =>
+    runExport({
+      ...job(annotations),
+      vault: null,
+      vaultSettings: null,
+      place: { kind: "file", path: FILE },
+      title: "Grounding Generalizations",
+      input: { ...job(annotations).input, plainImages: true },
+    });
+
+  it("starts a new file with a title and the section alone, images beside it as plain links, then updates it", async () => {
+    expect(await toFile([highlight(1), area(2)])).toMatchObject({ status: "written", path: FILE, created: true, count: 2 });
+    const text = notes.get(FILE)!.text;
+    expect(text).toMatch(/^# Grounding Generalizations\n\n%% tourmaline:begin %%\n/);
+    expect(text).not.toContain("# Annotations");
+    expect(text).toContain("![](tourmaline-hl-000002.png)");
+    expect(images).toEqual(["beside/tourmaline-hl-000002.png"]);
+
+    // The user writes after it; the next export replaces only the section.
+    notes.set(FILE, { text: text + "\nMy thoughts.\n", version: 7 });
+    expect(await toFile([highlight(1), area(2), highlight(3)])).toMatchObject({ status: "written", created: false });
+    expect(notes.get(FILE)!.text).toMatch(/\^hl-000003\n%% tourmaline:end %%\n\nMy thoughts\.\n$/);
+    // Records are kept under the file's path, as for a note.
+    expect(state.has(`export.blocks:w:${FILE}`)).toBe(true);
+  });
+
+  it("asks before removing highlights, without searching a vault for links", async () => {
+    await toFile([highlight(1), highlight(2)]);
+    expect(await toFile([highlight(1)])).toMatchObject({ status: "written" });
+    expect(asked).toMatchObject([{ kind: "preview", path: FILE, plan: { removed: [{ blockId: "hl-000002", linkedFrom: [] }] } }]);
+  });
+
+  it("puts a file chosen inside the vault's section after its title, as a vault note", async () => {
+    const result = await runExport({ ...job([highlight(1)]), place: { kind: "vault", path: "Reading/Mine.md", chosen: true }, title: "Mine" });
+    expect(result).toMatchObject({ status: "written", path: "Reading/Mine.md" });
+    expect(notes.get("Reading/Mine.md")!.text).toMatch(/^# Mine\n\n%% tourmaline:begin %%\n/);
   });
 });

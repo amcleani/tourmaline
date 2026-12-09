@@ -215,6 +215,51 @@ export function attachmentFolder(setting: string | null, notePath: string): stri
   return s;
 }
 
+/**
+ * Where a paper's annotations are exported: a note in the vault (its
+ * literature note, its note beside it, or a file the user chose inside the
+ * vault: `chosen`), or a file the user chose outside the vault (`file`,
+ * an absolute path, read and written through the paper: phase 13).
+ */
+export type ExportPlace = { kind: "vault"; path: string; chosen: boolean } | { kind: "file"; path: string };
+
+/** A chosen file as a place: a vault note (path relative to it) when it is inside the vault. */
+export function chosenPlace(file: string, vault: string | null): ExportPlace {
+  const plain = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const f = plain(file);
+  const v = vault ? plain(vault) : null;
+  // Windows paths: case doesn't matter.
+  if (v && f.toLowerCase().startsWith(v.toLowerCase() + "/")) return { kind: "vault", path: f.slice(v.length + 1), chosen: true };
+  return { kind: "file", path: file };
+}
+
+/**
+ * Where a paper exports: the file chosen for it (a vault note when inside
+ * `vault`), else its literature note (from the Citations settings and the
+ * paper's entry); null if neither.
+ */
+export function exportPlace(
+  chosenFile: string | null,
+  vault: string | null,
+  citations: VaultSettings["citations"] | null,
+  s: ExportSettings,
+  entry: Record<string, unknown> | null,
+): ExportPlace | null {
+  if (chosenFile) return chosenPlace(chosenFile, vault);
+  if (!citations || !entry) return null;
+  return { kind: "vault", path: exportNotePath(citations, s, entry), chosen: false };
+}
+
+/** The title a new chosen file starts with: the entry's, else the PDF's own, else its file name. */
+export const exportTitle = (entry: Record<string, unknown>, pdfOwn: string | null, fileName: string): string =>
+  (typeof entry.title === "string" && entry.title.trim()) || pdfOwn || fileName.replace(/\.pdf$/i, "");
+
+/** Whether a place is a file the user chose (its section stands alone in it, after a title). */
+export const isChosen = (p: ExportPlace) => p.kind === "file" || p.chosen;
+
+/** The settings an export to that place uses: in a chosen file, the section stands alone (as in a note of its own). */
+export const settingsFor = (s: ExportSettings, p: ExportPlace): ExportSettings => (isChosen(p) ? { ...s, destination: "note" } : s);
+
 /** The vault file name of an area annotation's image (block ids never change, so neither does this). */
 export const imageFileName = (a: Annotation) => `tourmaline-${a.blockId}.png`;
 
@@ -231,6 +276,8 @@ export interface SectionInput {
   fileName?: string;
   /** The PDF's outline, for grouping by section. */
   outline?: readonly OutlineNode[] | null;
+  /** Area images as plain Markdown links beside the file (a file outside the vault), not Obsidian embeds. */
+  plainImages?: boolean;
 }
 
 const isPlaced = (a: Annotation) => !!a.placement && a.placement.status !== "orphan";
@@ -358,7 +405,7 @@ function highlightBlock(s: BlockSettings, input: SectionInput, a: Annotation) {
     entry: input.entry,
     fileName: input.fileName,
   });
-  if (a.kind === "area" && a.imagePath) vars.image = `![[${imageFileName(a)}]]`;
+  if (a.kind === "area" && a.imagePath) vars.image = input.plainImages ? `![](${imageFileName(a)})` : `![[${imageFileName(a)}]]`;
   return { ...vars, markdown: renderTemplate(highlightTemplateFor(s, a.categoryId), vars) };
 }
 

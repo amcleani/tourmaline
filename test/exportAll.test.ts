@@ -23,6 +23,16 @@ vi.mock("../src/platform", () => ({
   }),
   exportImage: vi.fn(async () => ""),
   findBlockLinks: vi.fn(async () => []),
+  exportFileKey: (workId: string) => `export.file:${workId}`,
+  readExportFile: vi.fn(async (workId: string) => {
+    const n = notes.get(state.get(`export.file:${workId}`)!);
+    return n ? { text: n.text, sha256: String(n.version) } : null;
+  }),
+  writeExportFile: vi.fn(async (workId: string, text: string) => {
+    const path = state.get(`export.file:${workId}`)!;
+    notes.set(path, { text, version: (notes.get(path)?.version ?? 0) + 1 });
+  }),
+  exportImageBeside: vi.fn(async () => ""),
   getState: vi.fn(async (key: string) => state.get(key) ?? null),
   setState: vi.fn(async (key: string, value: string) => void state.set(key, value)),
 }));
@@ -36,7 +46,7 @@ vi.mock("../src/pdf/loader", () => ({
 
 import { Bibliography } from "../src/vault/bibliography";
 import { blockBasis, DEFAULT_EXPORT_SETTINGS, DEFAULT_PRESET } from "../src/vault/export";
-import { changesSince, describeChanges, exportPapers, papersToExport, summarise } from "../src/vault/exportAll";
+import { changesSince, describeChanges, exportPapers, papersToExport, summarise, type PaperToExport } from "../src/vault/exportAll";
 import type { VaultSettings } from "../src/vault/notes";
 import { runExport } from "../src/vault/runExport";
 
@@ -55,6 +65,9 @@ const bibliography = new Bibliography(`
 @article{Gamma2022, title = {Gamma Paper}, author = {E, F}}
 @article{Delta2023, title = {Delta Paper}, author = {G, H}}
 `, "C:/vault/database.bib");
+
+/** A paper's literature note as its place. */
+const lit = (citekey: string) => ({ kind: "vault" as const, path: `Notes/@${citekey}.md`, chosen: false });
 
 const doc = (n: string, citekey: string | null): DocumentInfo => ({
   fileId: `f-${n}`,
@@ -150,7 +163,7 @@ describe("changes since the last export", () => {
 });
 
 describe("the summary", () => {
-  const paper = { doc: doc("a", "A"), citekey: "A", title: "", entry: {}, notePath: "", changes: null };
+  const paper: PaperToExport = { doc: doc("a", "A"), citekey: "A", label: "@A", title: "", entry: {}, place: lit("A"), notePath: "", changes: null };
   const outcome = (status: "written" | "unchanged" | "cancelled") => ({ status, path: "", count: 1, total: 1, created: false });
   it("says what happened to each paper, and why any failed", () => {
     expect(
@@ -160,7 +173,7 @@ describe("the summary", () => {
           { paper, outcome: outcome("written") },
           { paper, outcome: outcome("unchanged") },
           { paper, outcome: outcome("cancelled") },
-          { paper: { ...paper, citekey: "B" }, error: new Error("it has changed") },
+          { paper: { ...paper, label: "@B" }, error: new Error("it has changed") },
         ],
         2,
       ),
@@ -198,8 +211,8 @@ describe("exporting the papers", () => {
     library.set("w-a", [hl("a", 1), hl("a", 2)]);
     library.set("w-b", [hl("b", 1)]);
     const papers = [
-      { doc: works[0], citekey: "Alpha2020", title: "", entry: { citekey: "Alpha2020" }, notePath: "", changes: null },
-      { doc: works[1], citekey: "Beta2021", title: "", entry: { citekey: "Beta2021" }, notePath: "", changes: null },
+      { doc: works[0], citekey: "Alpha2020", label: "@Alpha2020", title: "", entry: { citekey: "Alpha2020" }, place: lit("Alpha2020"), notePath: "", changes: null },
+      { doc: works[1], citekey: "Beta2021", label: "@Beta2021", title: "", entry: { citekey: "Beta2021" }, place: lit("Beta2021"), notePath: "", changes: null },
     ];
     changedFiles.add("f-b");
     const seen: string[] = [];
@@ -219,7 +232,7 @@ describe("exporting the papers", () => {
   it("records when each paper's annotations were read, so an edit made while it was written still counts", async () => {
     works = [doc("a", "Alpha2020")];
     library.set("w-a", [hl("a", 1)]);
-    const paper = { doc: works[0], citekey: "Alpha2020", title: "", entry: { citekey: "Alpha2020" }, notePath: "", changes: null };
+    const paper = { doc: works[0], citekey: "Alpha2020", label: "@Alpha2020", title: "", entry: { citekey: "Alpha2020" }, place: lit("Alpha2020"), notePath: "", changes: null };
     const before = Date.now();
     await exportPapers([paper], {
       ...job(),
@@ -235,7 +248,7 @@ describe("exporting the papers", () => {
 
   it("stops when told to", async () => {
     works = [doc("a", "Alpha2020")];
-    const papers = [{ doc: works[0], citekey: "Alpha2020", title: "", entry: { citekey: "Alpha2020" }, notePath: "", changes: null }];
+    const papers = [{ doc: works[0], citekey: "Alpha2020", label: "@Alpha2020", title: "", entry: { citekey: "Alpha2020" }, place: lit("Alpha2020"), notePath: "", changes: null }];
     expect(await exportPapers(papers, { ...job(), stopped: () => true })).toEqual([]);
   });
 });

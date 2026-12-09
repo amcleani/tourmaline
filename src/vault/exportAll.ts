@@ -11,9 +11,20 @@
 import type { Annotation, Category } from "../annotations/types";
 import { loadPdf } from "../pdf/loader";
 import { loadOutline, type OutlineNode } from "../pdf/outline";
-import { annotatedWorks, getState, listAnnotations, readPdf, type DocumentInfo } from "../platform";
+import { pdfTitle } from "../pdf/title";
+import { annotatedWorks, exportFileKey, getState, listAnnotations, readPdf, type DocumentInfo } from "../platform";
 import { citationVariables, type Bibliography } from "./bibliography";
-import { blockBasis, exportNotePath, templatesKey, type ExportPreset, type ExportRecord, type ExportSettings } from "./export";
+import {
+  blockBasis,
+  exportPlace,
+  exportTitle,
+  settingsFor,
+  templatesKey,
+  type ExportPlace,
+  type ExportPreset,
+  type ExportRecord,
+  type ExportSettings,
+} from "./export";
 import type { VaultSettings } from "./notes";
 import { loadExportRecord, runExport, sectionStateKey, type ExportJob, type ExportOutcome } from "./runExport";
 
@@ -76,40 +87,57 @@ export function describeChanges(c: PaperChanges): string {
 /** A paper to offer for exporting: the file its annotations are placed on, its entry and note. */
 export interface PaperToExport {
   doc: DocumentInfo;
-  citekey: string;
+  citekey: string | null;
+  /** How it is named in lists: "@citekey", or its file name when unlinked. */
+  label: string;
   title: string;
-  /** The Citations plugin's variables for its entry. */
+  /** The Citations plugin's variables for its entry ({citekey: ""} when unlinked). */
   entry: Record<string, unknown>;
-  /** Its note, relative to the vault. */
+  /** Where it exports: its literature note, or the file chosen for it. */
+  place: ExportPlace;
+  /** That note, relative to the vault (an absolute path for a file outside it). */
   notePath: string;
   /** What changed since it was exported; null if it was exported before records were kept. */
   changes: PaperChanges | null;
 }
 
 /**
- * The papers whose notes are behind their annotations, by citekey; also
- * those exported before records were kept (changes null). Papers never
- * exported, or not in the bibliography, aren't listed.
+ * The papers whose notes are behind their annotations, by citekey (then
+ * unlinked ones); also those exported before records were kept (changes
+ * null). Papers never exported aren't listed, nor those with neither a file
+ * chosen to export to nor an entry in the bibliography.
  */
 export async function papersToExport(
   citations: VaultSettings["citations"],
   settings: ExportSettings,
   categories: readonly Category[],
   bibliography: Bibliography,
+  vault: string | null = null,
 ): Promise<PaperToExport[]> {
-  const templates = templatesKey(settings);
   // Each paper's lookups are independent: all at once, kept in citekey order.
   const papers = await Promise.all(
     (await annotatedWorks()).map(async (doc): Promise<PaperToExport | null> => {
       const bib = doc.citekey ? bibliography.get(doc.citekey) : undefined;
-      if (!doc.citekey || !bib) return null;
-      const entry = citationVariables(bib);
-      const notePath = exportNotePath(citations, settings, entry);
+      const entry = bib ? citationVariables(bib) : { citekey: doc.citekey ?? "" };
+      const chosen = (await getState(exportFileKey(doc.workId))) || null;
+      const place = exportPlace(chosen, vault, citations, settings, bib ? entry : null);
+      if (!place) return null;
+      const notePath = place.path;
       const record = await loadExportRecord(doc.workId, notePath);
       if (!record && (await getState(sectionStateKey(doc.workId, notePath))) === null) return null;
+      const templates = templatesKey(settingsFor(settings, place));
       const changes = record ? changesSince(record, await listAnnotations(doc.workId, doc.fileId), categories, templates) : null;
       if (changes && !hasChanges(changes)) return null;
-      return { doc, citekey: doc.citekey, title: String(entry.title ?? ""), entry, notePath, changes };
+      return {
+        doc,
+        citekey: doc.citekey ?? null,
+        label: doc.citekey ? `@${doc.citekey}` : doc.name,
+        title: String(entry.title ?? ""),
+        entry,
+        place,
+        notePath,
+        changes,
+      };
     }),
   );
   return papers.filter((p): p is PaperToExport => p !== null);
@@ -122,8 +150,8 @@ export interface PaperResult {
 }
 
 export interface ExportAllJob {
-  vault: string;
-  vaultSettings: VaultSettings;
+  vault: string | null;
+  vaultSettings: VaultSettings | null;
   settings: ExportSettings;
   /** Which annotations and how grouped, for every paper. */
   preset: ExportPreset;
@@ -151,9 +179,11 @@ export async function exportPapers(papers: readonly PaperToExport[], job: Export
       const pdf = await loadPdf(await readPdf(doc.path, doc.fileId));
       let labels: string[] | null = null;
       let outline: OutlineNode[] | null = null;
+      let own: string | null = null;
       try {
         labels = await pdf.getPageLabels().catch(() => null);
         if (job.preset.groupBy === "section") outline = await loadOutline(pdf).catch(() => []);
+        own = await pdfTitle(pdf);
       } finally {
         await pdf.loadingTask.destroy();
       }
@@ -165,6 +195,8 @@ export async function exportPapers(papers: readonly PaperToExport[], job: Export
         vaultSettings: job.vaultSettings,
         settings: job.settings,
         preset: job.preset,
+        place: paper.place,
+        title: exportTitle(paper.entry, own, doc.name),
         workId: doc.workId,
         input: {
           annotations,
@@ -173,6 +205,7 @@ export async function exportPapers(papers: readonly PaperToExport[], job: Export
           entry: paper.entry,
           fileName: doc.name,
           outline,
+          plainImages: paper.place.kind === "file",
         },
         ask: job.ask,
         readAt,
@@ -199,7 +232,7 @@ export function summarise(results: readonly PaperResult[], stopped = 0): { notic
   ].filter(Boolean) as string[];
   const notice = parts.join("; ").replace(/^./, (c) => c.toUpperCase()) || "Nothing was exported";
   const failures = failed.length
-    ? `Could not export ${failed.map((r) => `@${r.paper.citekey} (${r.error instanceof Error ? r.error.message : String(r.error)})`).join(", ")}.`
+    ? `Could not export ${failed.map((r) => `${r.paper.label} (${r.error instanceof Error ? r.error.message : String(r.error)})`).join(", ")}.`
     : null;
   return { notice, failures };
 }

@@ -124,6 +124,22 @@ mode) drops the annotation selection so the keys act on the step. A step
 already highlighted isn't highlighted twice: a category key recolours it, N
 opens its note. A sentence across two pages is one highlight on both.
 
+**Export to a file of your choice (13)**, decided 2026-12-09: Export › Export
+to a file… opens a Save dialog (any folder, a new or existing `.md`) for the
+open paper, linked to a bibliography entry or not, and exports there. The
+file is remembered for that paper: from then on every export of it (Export,
+Export selected, Preview, the sidebar's New/Changed marks, Export all papers
+with changes) goes there instead of its literature note, until Export ›
+Export to the literature note again forgets it. Only files picked in that
+dialog are written (the path is kept by the Rust side, never taken from the
+page). Inside the vault the file is a vault note as any other (Obsidian
+image embeds, the attachment folder, links to its blocks checked); outside
+it, area images go next to the file as plain Markdown image links and no
+other notes are searched for links. The same managed section as in a
+literature note: a new file starts with "# <title>" (the entry's title, else
+the PDF's own title, else its file name), then the section; in an existing
+file the section is replaced in place, or added at the end.
+
 **Importing (4b)**: annotations other programs saved in a PDF become
 Tourmaline's on first open: text markup → highlights with their quote,
 sticky notes/free text → notes, squares/circles → areas; replies join their
@@ -300,6 +316,7 @@ silently dropped).
 | 11b | **Export: seeing and choosing**: status in the sidebar, preview of removals, export selected | The sidebar shows which highlights changed since the last export; exporting two selected highlights updates only those in the note ✅ |
 | 11c | **Export all papers with changes** | One command updates the literature notes of every paper whose annotations changed since its last export ✅ |
 | 12 | **Highlight in focus mode** | In focus mode, H (or 1–9, or N) highlights the current line(s) or sentence without selecting text; F never changes the page ✅ |
+| 13 | **Export to a file of your choice** | An unlinked PDF's annotations export to a new `.md` chosen in a Save dialog, and the next export updates that file |
 
 Phases 7 (Ink) and 8 (Equation → LaTeX) were taken out of the plan for now
 (2026-10-07); the other phases keep their numbers. Set aside, in case they

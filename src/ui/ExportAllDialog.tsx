@@ -113,7 +113,7 @@ export function ExportAllDialog({ presets, startWith, categories, load, onExport
                     <label className="checkbox">
                       <input type="checkbox" checked={ticked.has(paperId(p))} onChange={() => toggle(p)} />
                       <span>
-                        <strong>@{p.citekey}</strong> {p.title}
+                        <strong>{p.label}</strong> {p.title}
                         <span className="muted small paper-changes">
                           {p.changes ? describeChanges(p.changes) : "Exported before Tourmaline kept track: changes unknown"}
                         </span>

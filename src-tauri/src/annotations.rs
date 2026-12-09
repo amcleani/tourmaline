@@ -571,7 +571,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn annotated_works_are_those_with_a_citekey_and_live_annotations() {
+    fn annotated_works_are_those_with_live_annotations_linked_first() {
         let db = Db::in_memory().unwrap();
         let a = open(&db, "a", "/lib/A.pdf", 1);
         let b = open(&db, "b", "/lib/B.pdf", 2);
@@ -581,16 +581,16 @@ pub(crate) mod tests {
         db.create_annotation(&highlight(&a.work_id, "a", 0)).unwrap();
         let gone = db.create_annotation(&highlight(&b.work_id, "b", 0)).unwrap();
         db.create_annotation(&highlight(&b.work_id, "b", 1)).unwrap();
-        // No citekey: not listed.
+        // No citekey: listed after the linked ones (it may export to a file of its own).
         db.create_annotation(&highlight(&c.work_id, "c", 0)).unwrap();
         db.delete_annotation(&gone.id).unwrap();
-        assert_eq!(db.annotated_works().unwrap(), vec![b.work_id.clone(), a.work_id.clone()]);
+        assert_eq!(db.annotated_works().unwrap(), vec![b.work_id.clone(), a.work_id.clone(), c.work_id.clone()]);
         // Only deleted ones left: not listed.
         let only = db.list_annotations(&b.work_id, "b").unwrap();
         for x in only {
             db.delete_annotation(&x.id).unwrap();
         }
-        assert_eq!(db.annotated_works().unwrap(), vec![a.work_id.clone()]);
+        assert_eq!(db.annotated_works().unwrap(), vec![a.work_id.clone(), c.work_id.clone()]);
 
         // A new version opened but never re-anchored has no placements; the old one does.
         let v2 = open(&db, "a2", "/lib/A.pdf", 9);

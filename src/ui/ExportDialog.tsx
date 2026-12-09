@@ -10,8 +10,10 @@ interface Props {
   categories: readonly Category[];
   /** The paper's annotations, to say how many will be exported. */
   annotations: readonly Annotation[];
-  /** The note they go into, relative to the vault. */
+  /** The note they go into, relative to the vault (an absolute path for a file outside it). */
   notePath: string | null;
+  /** They go into a file chosen outside the vault. */
+  toFile?: boolean;
   /** Opened by Export › Preview export: Enter shows what will change first. */
   preview?: boolean;
   /** `preset` is the one chosen if the choices are still exactly its own; `preview`: show what will change first. */
@@ -23,7 +25,7 @@ interface Props {
 // Export › Export annotations to Obsidian: which annotations this time and
 // how they're grouped, starting from a preset (the default one, or the one
 // whose command was used). Enter exports (or previews, when opened to).
-export function ExportDialog({ presets, startWith, categories, annotations, notePath, preview = false, onExport, onCancel }: Props) {
+export function ExportDialog({ presets, startWith, categories, annotations, notePath, toFile = false, preview = false, onExport, onCancel }: Props) {
   const id = useId();
   const initial = presets.find((p) => p.id === startWith) ?? presets[0];
   const [presetId, setPresetId] = useState(initial.id);
@@ -59,7 +61,7 @@ export function ExportDialog({ presets, startWith, categories, annotations, note
         }}
       >
         <div className="dialog-header">
-          <h2 id={field("title")}>Export to Obsidian</h2>
+          <h2 id={field("title")}>{toFile ? "Export to a file" : "Export to Obsidian"}</h2>
         </div>
         <form
           className="dialog-body"

@@ -19,6 +19,8 @@ export interface AppActions {
   openNote: () => Promise<void>;
   exportToVault: () => void;
   exportSelected: () => void;
+  exportToFile: () => void;
+  forgetExportFile: () => void;
   previewExport: () => void;
   exportAllChanged: () => void;
   stopExportAll: () => void;
@@ -663,36 +665,53 @@ export function appCommands(a: AppActions): Command[] {
     // Export
     {
       id: "export.toVault",
-      title: "Export annotations to Obsidian",
+      title: "Export annotations",
       keywords: ["obsidian", "vault", "literature note", "markdown", "highlights", "write", "sync"],
       shortcut: "Mod+Shift+X",
       icon: "export",
       toolbar: true,
       menu: { menu: "Export", group: 1, order: 1 },
-      when: (ctx) => ctx.hasDocument && ctx.hasCitekey && ctx.hasVault,
+      // To the file chosen for the paper, else its literature note.
+      when: (ctx) => ctx.hasDocument && ctx.canExport,
       run: a.exportToVault,
     },
     {
       id: "export.selected",
-      title: "Export selected annotations to Obsidian…",
+      title: "Export selected annotations…",
       keywords: ["obsidian", "vault", "update", "only", "these", "highlights", "some"],
       menu: { menu: "Export", group: 1, order: 2 },
-      when: (ctx) => ctx.hasDocument && ctx.hasCitekey && ctx.hasVault && ctx.selectionSize > 0,
+      when: (ctx) => ctx.hasDocument && ctx.canExport && ctx.selectionSize > 0,
       run: a.exportSelected,
     },
     {
       id: "export.preview",
-      title: "Preview export to Obsidian…",
+      title: "Preview export…",
       keywords: ["obsidian", "vault", "changes", "diff", "what will change", "removed"],
       menu: { menu: "Export", group: 1, order: 3 },
-      when: (ctx) => ctx.hasDocument && ctx.hasCitekey && ctx.hasVault,
+      when: (ctx) => ctx.hasDocument && ctx.canExport,
       run: a.previewExport,
+    },
+    {
+      id: "export.toFile",
+      title: "Export to a file…",
+      keywords: ["markdown", "md", "save as", "choose", "unlinked", "elsewhere", "other note", "file"],
+      menu: { menu: "Export", group: 1, order: 4 },
+      when: (ctx) => ctx.hasDocument,
+      run: a.exportToFile,
+    },
+    {
+      id: "export.forgetFile",
+      title: "Stop exporting to the chosen file",
+      keywords: ["literature note", "again", "forget", "reset", "markdown", "file"],
+      menu: { menu: "Export", group: 1, order: 5 },
+      when: (ctx) => ctx.hasExportFile,
+      run: a.forgetExportFile,
     },
     {
       id: "export.allChanged",
       title: "Export all papers with changes…",
       keywords: ["obsidian", "vault", "every", "batch", "update", "notes", "library", "sync"],
-      menu: { menu: "Export", group: 1, order: 4 },
+      menu: { menu: "Export", group: 1, order: 6 },
       when: (ctx) => ctx.hasVault && ctx.hasBibliography && !ctx.exportingAll,
       run: a.exportAllChanged,
     },
@@ -700,7 +719,7 @@ export function appCommands(a: AppActions): Command[] {
       id: "export.stopAll",
       title: "Stop exporting all papers",
       keywords: ["cancel", "abort", "export all", "batch"],
-      menu: { menu: "Export", group: 1, order: 5 },
+      menu: { menu: "Export", group: 1, order: 7 },
       when: (ctx) => ctx.exportingAll,
       run: a.stopExportAll,
     },

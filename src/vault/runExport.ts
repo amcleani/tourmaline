@@ -6,7 +6,7 @@
 // link to (decision 3); writes nothing if the user says no, and nothing if
 // the note would not change.
 
-import { exportImage, findBlockLinks, getState, readNote, setState, writeNote } from "../platform";
+import { exportImage, exportImageBeside, findBlockLinks, getState, readExportFile, readNote, setState, writeExportFile, writeNote } from "../platform";
 import { sha256Hex } from "../util/hash";
 import {
   attachmentFolder,
@@ -16,6 +16,8 @@ import {
   DEFAULT_PRESET,
   exportable,
   exportNotePath,
+  isChosen,
+  settingsFor,
   findRegion,
   groupAnnotations,
   imageFileName,
@@ -30,6 +32,7 @@ import {
   renderSection,
   sectionBlocks,
   templatesKey,
+  type ExportPlace,
   type ExportPreset,
   type ExportRecord,
   type ExportSettings,
@@ -63,9 +66,14 @@ export type ExportQuestion =
   | { kind: "preview"; path: string; plan: ExportPlan; selected: boolean };
 
 export interface ExportJob {
-  vault: string;
-  vaultSettings: VaultSettings;
+  /** The chosen vault; null only when exporting to a file outside it. */
+  vault: string | null;
+  vaultSettings: VaultSettings | null;
   settings: ExportSettings;
+  /** Where to; default: the paper's literature note (from the vault settings and the entry). */
+  place?: ExportPlace;
+  /** A new chosen file starts with "# title". */
+  title?: string;
   /** Which annotations, grouped how. */
   preset: ExportPreset;
   /** Export selected: only these annotations (by id), the rest of the section left as it is. */
@@ -82,7 +90,7 @@ export interface ExportJob {
 
 export interface ExportOutcome {
   status: "written" | "unchanged" | "cancelled";
-  /** The note, relative to the vault. */
+  /** The note, relative to the vault (an absolute path for a file outside it). */
   path: string;
   /** Annotations in the section. */
   count: number;
@@ -103,11 +111,36 @@ export async function loadExportRecord(workId: string, path: string): Promise<Ex
 
 const sectionHash = async (body: string) => sha256Hex(new TextEncoder().encode(normaliseSection(body)));
 
+/** Reading and writing the note at a place. */
+function noteAt(job: ExportJob, place: ExportPlace) {
+  const { vault, workId } = job;
+  if (place.kind === "file") {
+    return {
+      read: () => readExportFile(workId),
+      write: (text: string, sha: string | null) => writeExportFile(workId, text, sha),
+      image: (id: string, name: string) => exportImageBeside(workId, id, name),
+      // Outside the vault no other note links to its blocks.
+      linksTo: async () => [] as { path: string; blockId: string }[],
+    };
+  }
+  if (!vault) throw new Error("no Obsidian vault is chosen");
+  const folder = attachmentFolder(job.vaultSettings?.attachmentFolder ?? null, place.path);
+  return {
+    read: () => readNote(vault, place.path),
+    write: (text: string, sha: string | null) => writeNote(vault, place.path, text, sha),
+    image: (id: string, name: string) => exportImage(vault, id, folder, name),
+    linksTo: (ids: string[]) => findBlockLinks(vault, ids, place.path),
+  };
+}
+
 export async function runExport(job: ExportJob): Promise<ExportOutcome> {
   const readAt = job.readAt ?? Date.now();
-  const { vault, settings, input } = job;
-  const path = exportNotePath(job.vaultSettings.citations, settings, input.entry);
-  const note = await readNote(vault, path);
+  const { input } = job;
+  const place: ExportPlace = job.place ?? literatureNote(job);
+  const settings = settingsFor(job.settings, place);
+  const path = place.path;
+  const at = noteAt(job, place);
+  const note = await at.read();
   const previous = (() => {
     if (note === null) return null;
     return findRegion(note.text)?.body ?? null;
@@ -140,9 +173,15 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
     : renderSection(settings, input, job.preset, rendered);
   const count = written.length;
   const newNote =
-    note === null && settings.destination === "heading"
-      ? renderTemplate(noteSettings(job.vaultSettings.citations, settings).noteTemplate, input.entry)
-      : "";
+    note !== null
+      ? ""
+      : isChosen(place)
+        ? job.title
+          ? `# ${job.title}`
+          : ""
+        : settings.destination === "heading" && job.vaultSettings
+          ? renderTemplate(noteSettings(job.vaultSettings.citations, settings).noteTemplate, input.entry)
+          : "";
   const merge = mergeIntoNote(note?.text ?? null, body, settings, newNote);
   // A section that wouldn't read back as written (a marker line or an
   // unclosed code fence from a template or note) would lock the note.
@@ -205,7 +244,7 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
   }
 
   if (!unchanged || job.preview) {
-    const plan = await planOf(vault, path, previous, body, merge.text, known);
+    const plan = await planOf(at.linksTo, path, previous, body, merge.text, known);
     if ((plan.removed.length || job.preview) && !(await job.ask({ kind: "preview", path, plan, selected: !!selected }))) {
       return outcome("cancelled");
     }
@@ -216,13 +255,18 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
     return outcome("unchanged");
   }
 
-  const folder = attachmentFolder(job.vaultSettings.attachmentFolder, path);
   for (const a of written) {
-    if (a.kind === "area" && a.imagePath) await exportImage(vault, a.id, folder, imageFileName(a));
+    if (a.kind === "area" && a.imagePath) await at.image(a.id, imageFileName(a));
   }
-  await writeNote(vault, path, merge.text, note?.sha256 ?? null);
+  await at.write(merge.text, note?.sha256 ?? null);
   await remember();
   return outcome("written");
+}
+
+/** The paper's literature note (or its note beside it), from the vault settings and its entry. */
+function literatureNote(job: ExportJob): ExportPlace {
+  if (!job.vaultSettings) throw new Error("no Obsidian vault is chosen");
+  return { kind: "vault", path: exportNotePath(job.vaultSettings.citations, job.settings, job.input.entry), chosen: false };
 }
 
 /** The default preset's grouping (where Export selected puts new highlights). */
@@ -230,7 +274,7 @@ const defaultGrouping = (s: ExportSettings) => (s.presets.find((p) => p.id === s
 
 /** What replacing the section `previous` with `body` adds, updates and removes. */
 async function planOf(
-  vault: string,
+  linksTo: (blockIds: string[]) => Promise<{ path: string; blockId: string }[]>,
   path: string,
   previous: string | null,
   body: string,
@@ -251,7 +295,7 @@ async function planOf(
   }
   const gone = [...before.keys()].filter((id) => !after.has(id));
   if (gone.length) {
-    const elsewhere = await findBlockLinks(vault, gone, path);
+    const elsewhere = await linksTo(gone);
     for (const blockId of gone) {
       // Links from this note too, inside the section as well (another highlight's note).
       const linkedFrom = [

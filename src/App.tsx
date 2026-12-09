@@ -56,6 +56,9 @@ import {
   setTextSample,
   setUiScale,
   showInFolder,
+  chooseExportFile,
+  exportFileKey,
+  forgetExportFile,
   vaultFileExists,
   type DocumentInfo,
   type OpenedDocument,
@@ -63,6 +66,7 @@ import {
 import { useVaultMath } from "./math/useVaultMath";
 import { firstRectOn, placeOf, stepAt, stepAtPlace, stepUnder, type Step, type StepPlace, type StepUnit } from "./focus/steps";
 import { getPageText } from "./pdf/textCache";
+import { pdfTitle } from "./pdf/title";
 import { focusStart, stepAnnotation, stepMarkable } from "./focus/marking";
 import { useFocusSteps } from "./focus/useFocusSteps";
 import { useLinkPreview } from "./nav/useLinkPreview";
@@ -73,8 +77,10 @@ import {
   DEFAULT_EXPORT_SETTINGS,
   NoteFormatError,
   defaultPreset,
-  exportNotePath,
+  exportPlace,
+  exportTitle,
   highlightTemplateFor,
+  isChosen,
   parseExportSettings,
   type ExportPreset,
   type ExportSettings,
@@ -1004,18 +1010,33 @@ export function App() {
       .catch((e) => console.error("Could not load the export settings", e));
   }, []);
 
+  // Where the open paper exports (phase 13): the file chosen for it
+  // (Export › Export to a file…), else its literature note.
+  const [exportFile, setExportFile] = useState<{ workId: string; path: string | null } | null>(null);
+  useEffect(() => {
+    if (!activeWork) return;
+    let stale = false;
+    getState(exportFileKey(activeWork))
+      .then((path) => !stale && setExportFile({ workId: activeWork, path: path || null }))
+      .catch((e) => console.error("Could not read where the paper exports", e));
+    return () => {
+      stale = true;
+    };
+  }, [activeWork]);
+  const exportEntry = activeTab?.citekey ? bibliography?.get(activeTab.citekey) : undefined;
+  const activePlace = useMemo(() => {
+    // Until the chosen file is known, nowhere (not the literature note by mistake).
+    if (!activeWork || exportFile?.workId !== activeWork) return null;
+    return exportPlace(exportFile.path, vault, vaultSettings?.citations ?? null, exportSettings, exportEntry ? citationVariables(exportEntry) : null);
+  }, [activeWork, exportFile, vault, vaultSettings, exportSettings, exportEntry]);
+
   // `[[` in notes: the vault's notes, and the note the text will end up in
   // (for relative links), written as the vault's "New link format" asks.
   useVaultIndex(vault);
-  const linkFromCitekey = activeTab?.citekey ?? null;
+  const linkFrom = activePlace?.kind === "vault" ? activePlace.path : null;
   useEffect(() => {
-    let from: string | null = null;
-    if (vaultSettings && linkFromCitekey) {
-      const entry = bibliography?.get(linkFromCitekey);
-      from = exportNotePath(vaultSettings.citations, exportSettings, entry ? citationVariables(entry) : { citekey: linkFromCitekey });
-    }
-    setWikilinkContext({ vaultName: vaultSettings?.name ?? null, format: vaultSettings?.newLinkFormat ?? "shortest", from });
-  }, [vaultSettings, bibliography, exportSettings, linkFromCitekey]);
+    setWikilinkContext({ vaultName: vaultSettings?.name ?? null, format: vaultSettings?.newLinkFormat ?? "shortest", from: linkFrom });
+  }, [vaultSettings, linkFrom]);
 
   /** A question asked during an export, answered through `resolve`. */
   const [question, setQuestion] = useState<{ q: ExportQuestion; resolve: (yes: boolean) => void } | null>(null);
@@ -1048,16 +1069,18 @@ export function App() {
 
   // What was last exported, block by block: new and changed annotations in
   // the sidebar, and the count of changes not exported in the toolbar.
-  const exportEntry = activeTab?.citekey ? bibliography?.get(activeTab.citekey) : undefined;
-  const exportTarget = useMemo(() => {
-    if (!activeTab?.workId || !activeTab.citekey || !vaultSettings || !exportEntry) return null;
-    return { workId: activeTab.workId, path: exportNotePath(vaultSettings.citations, exportSettings, citationVariables(exportEntry)) };
-  }, [activeTab?.workId, activeTab?.citekey, vaultSettings, exportSettings, exportEntry]);
+  const exportTarget = useMemo(
+    () => (activeWork && activePlace ? { workId: activeWork, path: activePlace.path } : null),
+    [activeWork, activePlace],
+  );
   const [exportsDone, setExportsDone] = useState(0);
   const statusInput = useMemo(
-    () => (activeTab && activeTab.workId === activeWork && notes.loaded ? sectionInput(activeTab, notes.annotations, null) : null),
+    () =>
+      activeTab && activeTab.workId === activeWork && notes.loaded
+        ? { ...sectionInput(activeTab, notes.annotations, null), plainImages: activePlace?.kind === "file" }
+        : null,
     // sectionInput reads the tab, categories and bibliography.
-    [activeTab, activeWork, notes.loaded, notes.annotations, categories, bibliography],
+    [activeTab, activeWork, notes.loaded, notes.annotations, categories, bibliography, activePlace],
   );
   const unexported = useExportStatus(exportTarget, statusInput, exportSettings, exportsDone);
 
@@ -1067,7 +1090,7 @@ export function App() {
   /** Export to Obsidian: asks which annotations this time, starting from a preset (the default unless given). */
   const requestExport = (presetId: string = defaultPreset(exportSettings).id, preview = false) => {
     const tab = latest.current.activeTab;
-    if (!tab?.citekey || !tab.workId || tab.pendingVersion || !vault || !vaultSettings || exporting.current) return;
+    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current) return;
     setExportStart({ preset: presetId, preview });
     setDialog("export");
   };
@@ -1078,7 +1101,8 @@ export function App() {
    */
   const exportToVault = async (preset: ExportPreset, named: boolean, opts: { only?: ReadonlySet<string>; preview?: boolean } = {}) => {
     const tab = latest.current.activeTab;
-    if (!tab?.citekey || !tab.workId || tab.pendingVersion || !vault || !vaultSettings || exporting.current) return;
+    const place = latest.current.activePlace;
+    if (!tab?.workId || tab.pendingVersion || !place || exporting.current) return;
     exporting.current = true;
     try {
       // Notes still being typed, and every queued change, go in too.
@@ -1096,15 +1120,18 @@ export function App() {
       if (preset.groupBy === "section" && outline === null && now.activeTab.pdf) {
         outline = await loadOutline(now.activeTab.pdf).catch(() => []);
       }
+      const input = { ...sectionInput(now.activeTab, annotations, outline), plainImages: place.kind === "file" };
       const result = await runExport({
         vault,
         vaultSettings,
         settings: exportSettings,
         preset,
+        place,
+        title: exportTitle(input.entry, now.activeTab.pdf ? await pdfTitle(now.activeTab.pdf) : null, now.activeTab.name),
         only: opts.only,
         preview: opts.preview || !!opts.only,
         workId: tab.workId,
-        input: sectionInput(now.activeTab, annotations, outline),
+        input,
         ask,
         readAt,
       });
@@ -1117,12 +1144,12 @@ export function App() {
           (result.total === 1 ? "1 annotation" : `${result.total} annotations`) +
           (named && exportSettings.presets.length > 1 ? ` (${preset.name})` : "") +
           (preset.groupBy === "section" && !outline?.length ? ", not grouped: the PDF has no outline" : "");
-      if (result.status === "written") setNotice(`Exported ${what} to ${result.created ? "a new note, " : ""}${result.path}`);
+      if (result.status === "written") setNotice(`Exported ${what} to ${result.created ? `a new ${isChosen(place) ? "file" : "note"}, ` : ""}${result.path}`);
       else if (result.status === "unchanged") setNotice(`${result.path} is up to date`);
       else setNotice("Nothing was exported");
     } catch (e) {
       if (e instanceof NoteFormatError) setError(`Could not export to the note: ${e.message}.`);
-      else reportError("Could not export to the vault", e);
+      else reportError(place.kind === "file" ? "Could not export to the file" : "Could not export to the vault", e);
     } finally {
       exporting.current = false;
     }
@@ -1155,7 +1182,7 @@ export function App() {
         onPaper: (i, p) => {
           done = i;
           setExportRun({ index: i, total: papers.length });
-          setNotice(`Exporting ${i + 1} of ${papers.length}: @${p.citekey}…`);
+          setNotice(`Exporting ${i + 1} of ${papers.length}: ${p.label}…`);
         },
         stopped: () => stopRun.current,
       });
@@ -1176,8 +1203,48 @@ export function App() {
   const exportSelected = () => {
     const tab = latest.current.activeTab;
     const ids = latest.current.selection;
-    if (!tab?.citekey || !tab.workId || tab.pendingVersion || !vault || !vaultSettings || exporting.current || ids.size === 0) return;
+    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current || ids.size === 0) return;
     void exportToVault(defaultPreset(exportSettings), false, { only: ids });
+  };
+
+  /**
+   * Export › Export to a file…: asks where (a Save dialog for a new or
+   * existing .md), remembers it for the paper, then exports as usual.
+   */
+  const exportToFile = async () => {
+    const tab = latest.current.activeTab;
+    if (!tab?.workId || tab.pendingVersion || exporting.current) return;
+    try {
+      const entry = sectionInput(tab, [], null).entry;
+      const title = exportTitle(entry, tab.pdf ? await pdfTitle(tab.pdf) : null, tab.name);
+      const name = `${title.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Annotations"}.md`;
+      const path = await chooseExportFile(tab.workId, name, vault);
+      if (!path) return;
+      promptWhenPlaced.current = path;
+      setExportFile({ workId: tab.workId, path });
+    } catch (e) {
+      reportError("Could not choose the file to export to", e);
+    }
+  };
+  /** A file was just chosen: the export prompt opens once the paper's place is that file. */
+  const promptWhenPlaced = useRef<string | null>(null);
+  useEffect(() => {
+    if (!promptWhenPlaced.current || exportFile?.path !== promptWhenPlaced.current || !activePlace) return;
+    promptWhenPlaced.current = null;
+    latest.current.requestExport();
+  }, [activePlace, exportFile]);
+
+  /** Export › Export to the literature note again: forgets the paper's chosen file. */
+  const forgetFile = async () => {
+    const work = latest.current.activeTab?.workId;
+    if (!work) return;
+    try {
+      await forgetExportFile(work);
+      setExportFile({ workId: work, path: null });
+      setNotice(latest.current.activeTab?.citekey ? "This paper exports to its literature note again" : "This paper no longer exports to a file");
+    } catch (e) {
+      reportError("Could not forget the export file", e);
+    }
   };
 
   const updates = useUpdates(saveEverything);
@@ -1567,6 +1634,8 @@ export function App() {
       hasBibliography: bibliography !== null,
       hasCitekey: !!activeTab?.citekey,
       hasVault: vault !== null && vaultSettings !== null,
+      canExport: !!activePlace,
+      hasExportFile: !!activePlace && isChosen(activePlace),
       focusMode: focusActive,
       focusStepMarkable: focusStepIsMarkable,
       canGoBack: !!activeHistory?.back.length,
@@ -1600,6 +1669,7 @@ export function App() {
     notes.canUndo,
     notes.canRedo,
     bibliography,
+    activePlace,
     activeTab?.citekey,
     activeTab?.path,
     registry,
@@ -1618,6 +1688,9 @@ export function App() {
     openLiteratureNote,
     saveIntoPdf,
     exportToVault,
+    exportToFile,
+    forgetFile,
+    activePlace,
     requestExport,
     exportSelected,
     selection,
@@ -1655,6 +1728,9 @@ export function App() {
     openLiteratureNote,
     saveIntoPdf,
     exportToVault,
+    exportToFile,
+    forgetFile,
+    activePlace,
     requestExport,
     exportSelected,
     selection,
@@ -1864,6 +1940,8 @@ export function App() {
       openNote: () => latest.current.openLiteratureNote(),
       exportToVault: () => latest.current.requestExport(),
       exportSelected: () => latest.current.exportSelected(),
+      exportToFile: () => void latest.current.exportToFile(),
+      forgetExportFile: () => void latest.current.forgetFile(),
       previewExport: () => latest.current.requestExport(undefined, true),
       exportAllChanged: () => setDialog("exportAll"),
       stopExportAll: () => {
@@ -2129,10 +2207,10 @@ export function App() {
     const unregister = presets.map((preset, i) =>
       registry.register({
         id: `export.preset.${preset.id}`,
-        title: `Export to Obsidian: ${preset.name}…`,
+        title: `Export: ${preset.name}…`,
         keywords: ["obsidian", "vault", "preset", "filter", "export"],
         menu: { menu: "Export", group: 1, order: 10 + i },
-        when: (ctx) => ctx.hasDocument && ctx.hasCitekey && ctx.hasVault,
+        when: (ctx) => ctx.hasDocument && ctx.canExport,
         run: () => latest.current.requestExport(preset.id),
       }),
     );
@@ -2238,7 +2316,7 @@ export function App() {
                 type="button"
                 className="toolbar-text-button unexported"
                 onClick={() => registry.execute("export.toVault", "toolbar")}
-                title={`${unexportedSummary(unexported)} since the last export. Export to Obsidian${exportHint}`}
+                title={`${unexportedSummary(unexported)} since the last export. Export${exportHint}`}
               >
                 {unexported.count} not exported
               </button>
@@ -2516,11 +2594,8 @@ export function App() {
             preview={exportStart.preview}
             categories={liveCategories}
             annotations={notes.annotations.filter((a) => a.workId === activeTab.workId)}
-            notePath={
-              vaultSettings && activeTab.citekey
-                ? exportNotePath(vaultSettings.citations, exportSettings, sectionInput(activeTab, [], null).entry)
-                : null
-            }
+            notePath={activePlace?.path ?? null}
+            toFile={!!activePlace && activePlace.kind === "file"}
             onExport={(choices, preset, preview) => {
               setDialog(null);
               void exportToVault(
@@ -2537,7 +2612,7 @@ export function App() {
             presets={exportSettings.presets}
             startWith={defaultPreset(exportSettings).id}
             categories={liveCategories}
-            load={() => papersToExport(vaultSettings.citations, exportSettings, categories, bibliography)}
+            load={() => papersToExport(vaultSettings.citations, exportSettings, categories, bibliography, vault)}
             onExport={(papers, choices, preset) => {
               setDialog(null);
               void exportAll(papers, preset ?? { id: "custom", name: "your choice", filter: choices.filter, groupBy: choices.groupBy }, preset !== null);

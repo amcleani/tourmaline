@@ -311,6 +311,44 @@ export async function findBlockLinks(
   return invoke("find_block_links", { vault, blockIds, except });
 }
 
+// ---- Export to a file of the user's choice (phase 13) ----------------------------
+// The file is chosen in a Save dialog and kept by the Rust side for the
+// paper (app state `export.file:<work id>`, read with getState): these
+// name the paper, never a path.
+
+/** App state key of the file a paper exports to ("" or absent: its literature note). */
+export const exportFileKey = (workId: string) => `export.file:${workId}`;
+
+/** Asks where to export a paper's annotations and remembers it; null if cancelled. `folder`: where the dialog starts. */
+export async function chooseExportFile(workId: string, suggestedName: string, folder: string | null): Promise<string | null> {
+  if (!isTauri()) throw new Error("exporting to a file needs the desktop app");
+  return invoke<string | null>("choose_export_file", { workId, suggestedName, folder });
+}
+
+/** The paper exports to its literature note again. */
+export async function forgetExportFile(workId: string): Promise<void> {
+  if (!isTauri()) return;
+  return invoke("forget_export_file", { workId });
+}
+
+/** The file a paper exports to, as readNote; null if it doesn't exist yet. */
+export async function readExportFile(workId: string): Promise<VaultNote | null> {
+  if (!isTauri()) throw new Error("exporting to a file needs the desktop app");
+  return invoke<VaultNote | null>("read_export_file", { workId });
+}
+
+/** Writes the file a paper exports to, refused if it changed since it was read (as writeNote). */
+export async function writeExportFile(workId: string, text: string, expected: string | null): Promise<void> {
+  if (!isTauri()) throw new Error("exporting to a file needs the desktop app");
+  return invoke("write_export_file", { workId, text, expected });
+}
+
+/** Copies an area annotation's image next to the file a paper exports to; resolves to its file name. */
+export async function exportImageBeside(workId: string, annotationId: string, name: string): Promise<string> {
+  if (!isTauri()) throw new Error("exporting to a file needs the desktop app");
+  return invoke<string>("export_image_beside", { workId, id: annotationId, name });
+}
+
 /** The JabRef bibliography's text. Only ever read. */
 export async function readBibliography(path: string): Promise<{ text: string; modified: number }> {
   if (!isTauri()) {

@@ -336,17 +336,21 @@ fn note_path(vault: &Path, relative: &str) -> Result<PathBuf> {
 
 /// Reads a note; None if there is none.
 pub fn read_note(vault: &Path, relative: &str) -> Result<Option<Note>> {
-    let path = note_path(vault, relative)?;
-    let bytes = match std::fs::read(&path) {
+    read_markdown(&note_path(vault, relative)?, relative)
+}
+
+/// Reads a Markdown file (`name` is how errors call it); None if there is none.
+pub fn read_markdown(path: &Path, name: &str) -> Result<Option<Note>> {
+    let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     if bytes.len() as u64 > MAX_NOTE_BYTES {
-        return Err(Error::Message(format!("{relative} is too large to be a note")));
+        return Err(Error::Message(format!("{name} is too large to be a note")));
     }
     let sha256 = crate::documents::sha256_hex(&bytes);
-    let text = String::from_utf8(bytes).map_err(|_| Error::Message(format!("{relative} is not UTF-8 text")))?;
+    let text = String::from_utf8(bytes).map_err(|_| Error::Message(format!("{name} is not UTF-8 text")))?;
     Ok(Some(Note { text, sha256 }))
 }
 
@@ -354,14 +358,37 @@ pub fn read_note(vault: &Path, relative: &str) -> Result<Option<Note>> {
 /// SHA-256 `read_note` gave, or None for a note that didn't exist. A note
 /// changed meanwhile (edited in Obsidian, synced) is left alone.
 pub fn write_note(vault: &Path, relative: &str, text: &str, expected: Option<&str>) -> Result<()> {
-    let path = note_path(vault, relative)?;
-    let current = read_note(vault, relative)?.map(|n| n.sha256);
+    write_markdown(&note_path(vault, relative)?, relative, text, expected)
+}
+
+/// Writes a Markdown file whole, if it is still as it was read (see `write_note`).
+pub fn write_markdown(path: &Path, name: &str, text: &str, expected: Option<&str>) -> Result<()> {
+    let current = read_markdown(path, name)?.map(|n| n.sha256);
     if current.as_deref() != expected {
         return Err(Error::Message(format!(
-            "{relative} changed while Tourmaline was exporting to it; export again"
+            "{name} changed while Tourmaline was exporting to it; export again"
         )));
     }
-    crate::documents::write_synced(&path, text.as_bytes())
+    crate::documents::write_synced(path, text.as_bytes())
+}
+
+/// Whether a path names a Markdown file (`.md`, any case).
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// Copies an area image next to a Markdown file outside the vault, unless
+/// it is already there. Returns its file name.
+pub fn export_image_beside(note: &Path, name: &str, png: &[u8]) -> Result<String> {
+    if !is_image_name(name) {
+        return Err(Error::Message(format!("{name} is not a Tourmaline image name")));
+    }
+    let folder = note.parent().ok_or_else(|| Error::Message(format!("{} has no folder", note.display())))?;
+    let path = folder.join(name);
+    if !std::fs::read(&path).is_ok_and(|b| b == png) {
+        crate::documents::write_synced(&path, png)?;
+    }
+    Ok(name.to_owned())
 }
 
 /// Whether a file name is one Tourmaline gives area images: `tourmaline-hl-xxxxxx.png`.

@@ -98,7 +98,95 @@ async fn get_state(app: AppHandle, key: String) -> Result<Option<String>> {
 
 #[tauri::command]
 async fn set_state(app: AppHandle, key: String, value: String) -> Result<()> {
+    // Which file a paper exports to is set only by choose_export_file.
+    if key.starts_with(EXPORT_FILE_KEY) {
+        return Err(Error::Message(format!("{key} can't be set directly")));
+    }
     blocking(app, move |_, db| db.set_state(&key, &value)).await
+}
+
+// ---- Export to a file of the user's choice (phase 13) --------------------------
+//
+// The file a paper exports to is kept here, in app state `export.file:<work
+// id>`, set only from a Save dialog the user answered: the page names the
+// paper, never a path, so nothing but files the user picked is written.
+
+const EXPORT_FILE_KEY: &str = "export.file:";
+
+fn export_file_of(db: &Db, work_id: &str) -> Result<PathBuf> {
+    db.get_state(&format!("{EXPORT_FILE_KEY}{work_id}"))?
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| vault::is_markdown(p))
+        .ok_or_else(|| Error::Message("no file was chosen to export this paper to".into()))
+}
+
+/// Asks where to export a paper (a Save dialog for a `.md` file, new or
+/// existing) and remembers it for that paper. None if the user cancelled.
+#[tauri::command]
+async fn choose_export_file(app: AppHandle, work_id: String, suggested_name: String, folder: Option<PathBuf>) -> Result<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    blocking(app, move |app, db| {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("Export annotations to")
+            .add_filter("Markdown", &["md"])
+            .set_file_name(&suggested_name);
+        // Where this paper's file was, else where the page suggests (the vault).
+        let start = export_file_of(db, &work_id).ok().and_then(|p| p.parent().map(PathBuf::from)).or(folder);
+        if let Some(dir) = start.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(chosen) = dialog.blocking_save_file() else { return Ok(None) };
+        let mut path = chosen.into_path().map_err(|e| Error::Message(e.to_string()))?;
+        if !vault::is_markdown(&path) {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".md");
+            path.set_file_name(name);
+        }
+        let text = path.to_string_lossy().into_owned();
+        db.set_state(&format!("{EXPORT_FILE_KEY}{work_id}"), &text)?;
+        Ok(Some(text))
+    })
+    .await
+}
+
+/// The paper exports to its literature note again.
+#[tauri::command]
+async fn forget_export_file(app: AppHandle, work_id: String) -> Result<()> {
+    blocking(app, move |_, db| db.set_state(&format!("{EXPORT_FILE_KEY}{work_id}"), "")).await
+}
+
+/// Reads the file a paper exports to; None if it doesn't exist yet.
+#[tauri::command]
+async fn read_export_file(app: AppHandle, work_id: String) -> Result<Option<vault::Note>> {
+    blocking(app, move |_, db| {
+        let path = export_file_of(db, &work_id)?;
+        vault::read_markdown(&path, &path.to_string_lossy())
+    })
+    .await
+}
+
+/// Writes the file a paper exports to, if it hasn't changed since `read_export_file`.
+#[tauri::command]
+async fn write_export_file(app: AppHandle, work_id: String, text: String, expected: Option<String>) -> Result<()> {
+    blocking(app, move |_, db| {
+        let path = export_file_of(db, &work_id)?;
+        vault::write_markdown(&path, &path.to_string_lossy(), &text, expected.as_deref())
+    })
+    .await
+}
+
+/// Copies an area annotation's image next to the file a paper exports to; returns its file name.
+#[tauri::command]
+async fn export_image_beside(app: AppHandle, work_id: String, id: String, name: String) -> Result<String> {
+    blocking(app, move |app, db| {
+        let path = export_file_of(db, &work_id)?;
+        let (source, _) = attachment_path(app, &id)?;
+        vault::export_image_beside(&path, &name, &std::fs::read(source)?)
+    })
+    .await
 }
 
 /// Checks that a folder the user picked is an Obsidian vault.
@@ -543,6 +631,11 @@ pub fn run() {
             read_note,
             write_note,
             export_image,
+            choose_export_file,
+            forget_export_file,
+            read_export_file,
+            write_export_file,
+            export_image_beside,
             find_block_links,
             vault_index,
             read_bibliography,

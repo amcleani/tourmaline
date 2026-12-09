@@ -80,7 +80,8 @@ product requirement. New context the `when` conditions need goes in
 `invoke`; it falls back to web APIs outside Tauri so the UI runs in a browser
 and in jsdom tests. Rust commands live in `src-tauri/src/lib.rs`; file I/O and
 hashing run in `spawn_blocking`. PDF bytes return as a binary
-`tauri::ipc::Response`, not JSON. Rust file commands only accept `.pdf` paths.
+`tauri::ipc::Response`, not JSON. Rust file commands only accept `.pdf` paths
+(and vault notes / export files: `.md`, see Exporting).
 
 **Identity and storage.** A *work* (the paper, UUID) owns annotations and the
 reading position; each exact version of its PDF is a *file* keyed by SHA-256,
@@ -295,7 +296,23 @@ covers blocks Export selected wrote later) and its `basis` (page and
 category look per block) and `templates`, and
 `exportPapers` runs `runExport` for each with the page labels and outline
 from `read_pdf` (bytes only, nothing recorded, refused if the file is no
-longer that version), going on past failures. `highlightTemplateFor` picks a category's own
+longer that version), going on past failures.
+Export › Export to a file… (phase 13): any paper, linked or not, can export
+to a `.md` the user picks in a Save dialog (`choose_export_file`, Rust):
+the path is kept in app state `export.file:<work id>`, which only that
+command sets (the frontend's `set_state` refuses the key) and which
+`read_export_file` / `write_export_file` / `export_image_beside` look up
+by work id, so the page never names a path to write. `ExportPlace`
+(`export.ts`): `exportPlace` gives the chosen file (`chosenPlace`: a vault
+note when inside the chosen vault, else `kind: "file"`) or the literature
+note; `runExport` reads and writes through it (`noteAt`). In a chosen file
+the section stands alone (`settingsFor`: destination "note"), a new one
+starting "# title" (`exportTitle`: entry, else `pdfTitle`, else file
+name); outside the vault area images go beside it as `![](name)`
+(`SectionInput.plainImages`, which the status must use too) and no vault
+is searched for links. Records are keyed by the place's path.
+`annotated_works` now lists unlinked works too; `papersToExport` keeps
+those with a chosen file. `highlightTemplateFor` picks a category's own
 template (export and Copy as Markdown). Try it on
 `.dev-data/test-vault` (a copy of the vault's settings and notes), never on
 the real vault.

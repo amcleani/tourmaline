@@ -44,6 +44,10 @@ export interface CommandContext {
   hasCitekey: boolean;
   /** An Obsidian vault has been chosen and its settings read. */
   hasVault: boolean;
+  /** The open paper has somewhere to export to: a file chosen for it, or its literature note. */
+  canExport: boolean;
+  /** The open paper exports to a file chosen for it (Export › Export to a file…). */
+  hasExportFile: boolean;
   /** Focus mode is on for the open document. */
   focusMode: boolean;
   /** The open tab has places to go back or forward to (after following links). */
@@ -77,6 +81,8 @@ export const IDLE_CONTEXT: CommandContext = {
   hasBibliography: false,
   hasCitekey: false,
   hasVault: false,
+  canExport: false,
+  hasExportFile: false,
   focusMode: false,
   canGoBack: false,
   canGoForward: false,

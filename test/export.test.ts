@@ -4,9 +4,12 @@ import type { Annotation } from "../src/annotations/types";
 import {
   attachmentFolder,
   blockIds,
+  chosenPlace,
   DEFAULT_EXPORT_SETTINGS,
   exportable,
   exportNotePath,
+  exportPlace,
+  exportTitle,
   findRegion,
   linksToBlock,
   mergeIntoNote,
@@ -14,6 +17,7 @@ import {
   normaliseSection,
   parseExportSettings,
   renderSection,
+  settingsFor,
 } from "../src/vault/export";
 import { DEFAULT_HIGHLIGHT_TEMPLATE, highlightVariables, type VaultSettings } from "../src/vault/notes";
 
@@ -202,5 +206,30 @@ describe.skipIf(!existsSync(LIBRARY))("the user's literature notes (read only)",
       if (/^# Annotations\s*$/m.test(note)) underHeading++;
     }
     expect(underHeading).toBeGreaterThan(5);
+  });
+});
+
+describe("where a paper exports (phase 13)", () => {
+  const citations = { enabled: true, format: "biblatex", bibliography: null, noteTitleTemplate: "@{{citekey}}", noteFolder: "Notes", noteTemplate: "" };
+
+  it("a chosen file inside the vault is a vault note; outside it, a file", () => {
+    expect(chosenPlace("C:\\Users\\me\\Vault\\Reading\\x.md", "C:/Users/me/vault")).toEqual({ kind: "vault", path: "Reading/x.md", chosen: true });
+    expect(chosenPlace("C:/Users/me/Vault2/x.md", "C:/Users/me/Vault")).toEqual({ kind: "file", path: "C:/Users/me/Vault2/x.md" });
+    expect(chosenPlace("D:/x.md", null)).toEqual({ kind: "file", path: "D:/x.md" });
+  });
+
+  it("the chosen file first, else the literature note, else nowhere", () => {
+    const s = DEFAULT_EXPORT_SETTINGS;
+    expect(exportPlace("D:/x.md", "C:/V", citations, s, { citekey: "A" })).toEqual({ kind: "file", path: "D:/x.md" });
+    expect(exportPlace(null, "C:/V", citations, s, { citekey: "A" })).toEqual({ kind: "vault", path: "Notes/@A.md", chosen: false });
+    expect(exportPlace(null, "C:/V", citations, s, null)).toBeNull();
+    expect(settingsFor(s, { kind: "file", path: "D:/x.md" }).destination).toBe("note");
+    expect(settingsFor(s, { kind: "vault", path: "Notes/@A.md", chosen: false })).toBe(s);
+  });
+
+  it("a new file's title: the entry's, else the PDF's own, else its file name", () => {
+    expect(exportTitle({ title: "Entry" }, "Own", "f.pdf")).toBe("Entry");
+    expect(exportTitle({ citekey: "" }, "Own", "f.pdf")).toBe("Own");
+    expect(exportTitle({ citekey: "" }, null, "Some paper.PDF")).toBe("Some paper");
   });
 });

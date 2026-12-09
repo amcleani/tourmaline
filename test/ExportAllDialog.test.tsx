@@ -7,8 +7,10 @@ import { ExportAllDialog } from "../src/ui/ExportAllDialog";
 const paper = (n: string, changes: PaperToExport["changes"]): PaperToExport => ({
   doc: { fileId: `f-${n}`, workId: `w-${n}`, path: `C:/lib/${n}.pdf`, name: `${n}.pdf`, size: 1, lastOpened: 0, citekey: n },
   citekey: n,
+  label: `@${n}`,
   title: `${n} paper`,
   entry: { citekey: n },
+  place: { kind: "vault", path: `Notes/@${n}.md`, chosen: false },
   notePath: `Notes/@${n}.md`,
   changes,
 });

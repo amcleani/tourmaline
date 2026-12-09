@@ -352,16 +352,16 @@ impl Db {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Works linked to a bibliography entry that have annotations to export
-    /// (any but ink, not deleted), by citekey: Export › Export all papers with changes.
+    /// Works that have annotations to export (any but ink, not deleted), by
+    /// citekey, unlinked ones last: Export › Export all papers with changes
+    /// (an unlinked one counts when it exports to a file of its own).
     pub fn annotated_works(&self) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT w.id FROM works w
-             WHERE w.citekey IS NOT NULL
-               AND EXISTS (SELECT 1 FROM annotations a
+             WHERE EXISTS (SELECT 1 FROM annotations a
                            WHERE a.work_id = w.id AND a.deleted_at IS NULL AND a.kind != 'ink')
-             ORDER BY w.citekey",
+             ORDER BY w.citekey IS NULL, w.citekey, w.id",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
