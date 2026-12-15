@@ -138,7 +138,8 @@ it, area images go next to the file as plain Markdown image links and no
 other notes are searched for links. The same managed section as in a
 literature note: a new file starts with "# <title>" (the entry's title, else
 the PDF's own title, else its file name), then the section; in an existing
-file the section is replaced in place, or added at the end.
+file the section is replaced in place, or added at the end. Several papers
+may share one file: each has its own section there, marked with its id.
 
 **Importing (4b)**: annotations other programs saved in a PDF become
 Tourmaline's on first open: text markup → highlights with their quote,
@@ -316,7 +317,7 @@ silently dropped).
 | 11b | **Export: seeing and choosing**: status in the sidebar, preview of removals, export selected | The sidebar shows which highlights changed since the last export; exporting two selected highlights updates only those in the note ✅ |
 | 11c | **Export all papers with changes** | One command updates the literature notes of every paper whose annotations changed since its last export ✅ |
 | 12 | **Highlight in focus mode** | In focus mode, H (or 1–9, or N) highlights the current line(s) or sentence without selecting text; F never changes the page ✅ |
-| 13 | **Export to a file of your choice** | An unlinked PDF's annotations export to a new `.md` chosen in a Save dialog, and the next export updates that file |
+| 13 | **Export to a file of your choice** | An unlinked PDF's annotations export to a new `.md` chosen in a Save dialog, and the next export updates that file ✅ |
 
 Phases 7 (Ink) and 8 (Equation → LaTeX) were taken out of the plan for now
 (2026-10-07); the other phases keep their numbers. Set aside, in case they
