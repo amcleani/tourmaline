@@ -133,6 +133,8 @@ interface Props {
   onSpotHover?: (page: number, spot: LinkSpot | null, at?: DOMRect) => void;
   /** A link was clicked or Enter pressed on it; `aside`: Ctrl/Cmd held (open in the other pane). */
   onSpotActivate?: (page: number, spot: LinkSpot, aside: boolean) => void;
+  /** Take keyboard focus once the document appears (default true; off for an embed in a note). */
+  autoFocus?: boolean;
 }
 
 /**
@@ -214,6 +216,7 @@ export function PdfViewer({
   spotsFor,
   onSpotHover,
   onSpotActivate,
+  autoFocus = true,
 }: Props) {
   // Before the pages' render effects run (layout effects come first).
   useLayoutEffect(() => hidePdfAnnotations(doc, hiddenAnnotations), [doc, hiddenAnnotations]);
@@ -221,7 +224,14 @@ export function PdfViewer({
   const pixelRatio = usePixelRatio();
   const [sizes, setSizes] = useState<Size[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The last size the viewer had while shown (hiding it doesn't change this). */
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  /**
+   * False while the viewer has no size: hidden, as an inactive tab in
+   * Obsidian or a Live Preview embed not shown yet. Nothing is laid out again,
+   * restored or reported meanwhile; the browser keeps the scroll offset.
+   */
+  const [visible, setVisible] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
 
   // Every page starts with page 1's size so the scrollbar is right immediately;
@@ -243,7 +253,12 @@ export function PdfViewer({
 
   useLayoutEffect(() => {
     const el = scrollRef.current!;
-    const observer = new ResizeObserver(() => setViewport({ width: el.clientWidth, height: el.clientHeight }));
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setVisible(height > 0);
+      if (width > 0 && height > 0) setViewport({ width, height });
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -276,6 +291,9 @@ export function PdfViewer({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!layout || !el) return;
+    // Hidden: scrolling does nothing, and scrollTop reads 0, so open at the
+    // place (or keep it across a relayout) once it's shown again.
+    if (el.clientHeight === 0) return;
     const prev = prevLayout.current;
     prevLayout.current = layout;
     if (!prev) {
@@ -294,20 +312,20 @@ export function PdfViewer({
       endPinchPreview();
     }
     setScrollTop(el.scrollTop);
-  }, [layout]);
+  }, [layout, visible]);
 
   // Report position (throttled to animation frames).
   const report = useRef(onViewChange);
   report.current = onViewChange;
   useEffect(() => {
     const el = scrollRef.current;
-    if (!layout || !el) return;
+    if (!layout || !el || el.clientHeight === 0) return;
     report.current({
       page: currentPage(layout, scrollTop, el.clientHeight),
       anchor: anchorAt(layout, scrollTop),
       zoom: effectiveZoom,
     });
-  }, [layout, scrollTop, effectiveZoom]);
+  }, [layout, scrollTop, effectiveZoom, visible]);
 
   const frame = useRef(0);
   const onScroll = useCallback(() => {
@@ -382,7 +400,7 @@ export function PdfViewer({
   // Focus the document once it appears so arrow keys, PageDown and Space scroll it straight away.
   const ready = layout !== null;
   useEffect(() => {
-    if (ready) scrollRef.current?.focus({ preventScroll: true });
+    if (ready && autoFocus) scrollRef.current?.focus({ preventScroll: true });
   }, [ready]);
 
   const onPageSize = useCallback((index: number, size: Size) => {

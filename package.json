@@ -13,7 +13,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build:fixtures": "node scripts/build-fixtures.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:obsidian": "vite build -c obsidian/vite.config.ts",
+    "dev:obsidian": "vite build -c obsidian/vite.config.ts --watch --mode development"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -51,6 +53,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "axe-core": "^4.13.0",
     "jsdom": "^29.1.1",
+    "obsidian": "^1.16.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.1",
     "vitest": "^5.0.2"

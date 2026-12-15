@@ -318,6 +318,14 @@ silently dropped).
 | 11c | **Export all papers with changes** | One command updates the literature notes of every paper whose annotations changed since its last export ✅ |
 | 12 | **Highlight in focus mode** | In focus mode, H (or 1–9, or N) highlights the current line(s) or sentence without selecting text; F never changes the page ✅ |
 | 13 | **Export to a file of your choice** | An unlinked PDF's annotations export to a new `.md` chosen in a Save dialog, and the next export updates that file ✅ |
+| 14a | **Obsidian plugin: viewer**: Tourmaline's view opens `.pdf` files and `![[x.pdf]]` embeds in Obsidian | In the test vault, clicking a PDF, a link `[[x.pdf#page=5]]` and an embed `![[x.pdf#page=3]]` all show Tourmaline's viewer at the right page; turning the setting off gives Obsidian's viewer back without a restart ✅ |
+| 14b | **Obsidian plugin: annotations**: highlights, categories, area capture, undo, annotations sidebar, stored in the vault | Highlights made in a full view and in an embed survive restarting Obsidian and renaming the PDF, and appear in every open view of that PDF at once |
+| 14c | **Obsidian plugin: notes and math** | A note with a preamble macro and `[[concept]]` renders as it would in an Obsidian note, the link opens the note, and the editor previews formulas in place |
+| 14d | **Shared with the desktop app** | A highlight made in Obsidian appears in the desktop app when its window regains focus, and the reverse; deleting one in either app deletes it in both |
+| 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits |
+| 14f | **Highlight links and embeds** | A note embedding `![[x.pdf#hl=…]]` shows just that passage; clicking it opens the PDF there, and the sidebar lists the notes linking to each highlight |
+| 14g | **Obsidian plugin: search and focus mode** | In a two-column paper in Obsidian, F and the arrows step in reading order and H highlights the step; Ctrl+F finds text |
+| 14h | **Obsidian plugin: release** | The plugin installs with BRAT from a GitHub release, and the desktop app's updater still finds desktop releases |
 
 Phases 7 (Ink) and 8 (Equation → LaTeX) were taken out of the plan for now
 (2026-10-07); the other phases keep their numbers. Set aside, in case they
@@ -359,6 +367,77 @@ come back:
   `~/.tauri/tourmaline.key` (not in the repo; GitHub secret
   `TAURI_SIGNING_PRIVATE_KEY`). Help › Check for updates / About; an
   automatic check at start, at most daily, can be turned off.
+
+## Obsidian plugin (phase 14)
+
+Decided 2026-12-15. A Tourmaline plugin for Obsidian (desktop first) that
+opens PDFs and PDF embeds in Tourmaline's own viewer, with highlighting,
+notes with math, export, and the same annotations as the desktop app.
+
+**Decisions**
+- *Code*: in this repo (`obsidian/`), sharing `src/`. The plugin swaps
+  `src/platform/index.ts` for an implementation on Obsidian's API (a build
+  alias), so the viewer, selection, anchoring, templates, bibliography,
+  export and focus code are reused as they are. React and pdf.js 6 are
+  bundled (pdf.js's worker inline). Obsidian's own CodeMirror 6 is
+  external. Only Obsidian's API is used, no Node, so mobile can be turned
+  on later.
+- *Viewer*: Tourmaline's view replaces Obsidian's for `.pdf` files and
+  `![[x.pdf]]` embeds (two unofficial APIs: the view and embed
+  registries). A setting gives them back to Obsidian's viewer. Subpaths:
+  `#page=n` and `#height=` (as Obsidian's), and `#hl=<annotation id>`
+  (14f). Side panels (annotations, outline) appear only in the full view,
+  never in an embed. Embeds still show highlights and can make them (the
+  selection toolbar and popovers).
+- *Storage*: shared through the vault. There is one JSON file per paper
+  (work) in a hidden `.tourmaline/` folder at the vault root, holding
+  the work, its files (SHA-256, paths) and its annotations (placements per
+  file, modification time, deletion as a tombstone). Area images go in
+  `.tourmaline/attachments/`. Categories and export records go there too,
+  so both apps agree. The plugin re-reads a file when its mtime changes:
+  Obsidian sends no events for hidden folders. A write re-reads first and
+  merges by annotation id.
+- *Desktop sync (14d)*: the desktop app keeps SQLite as its own store and,
+  for works whose PDFs are inside the chosen vault, merges with
+  `.tourmaline/` on opening a paper and on window focus. For each
+  annotation id the newer modification time wins, and tombstones keep
+  deletions. This widens the desktop's vault writes, which until now were
+  only `.md` notes and images, to `.tourmaline/`.
+- *Math and notes*: rendered with Obsidian's MathJax (`renderMath`),
+  `MarkdownRenderer` and its link handling, so notes look like the user's
+  other notes with the same preamble. The CodeMirror note editor and its
+  in-place formula preview are reused on Obsidian's MathJax. `[[`
+  suggestions come from Obsidian's metadata cache.
+- *Commands*: Obsidian's command palette and hotkeys play the part of
+  the desktop app's registry. Each plugin action is an Obsidian command
+  from one table (`obsidian/src/commands.ts`), so the user can set its
+  hotkey, and toolbar buttons call the same functions. Keys of the
+  desktop app that Obsidian uses for itself (Ctrl+=/-/0) and plain keys
+  (H, N, 1–9, F, arrows) belong to the view's own key scope while a PDF
+  tab is active. (Decided in 14a's review.)
+- *Export*: `runExport` writes through the vault API, with the same
+  managed-region rules. "Export to a file" picks a note in the vault with
+  Obsidian's file suggester.
+- *Not in the plugin*: tabs and split view (Obsidian has both), write-back
+  into PDFs, importing the PDF's own annotations, the updater, native menus.
+- *Testing*: `.dev-data/test-vault` opened as its own vault in Obsidian,
+  with copies of a few PDFs, and the dev build linked into its
+  `.obsidian/plugins/tourmaline/`. Never the Academia vault.
+- *Release (14h)*: from GitHub releases, installed with BRAT. The desktop
+  updater reads the repo's *latest* release, so plugin releases are never
+  marked latest, or live in a separate releases repo (decided in 14h).
+
+**Risks**
+- The view and embed registries are unofficial and may change with
+  Obsidian updates. Keep the takeover in one module, and fall back to
+  Obsidian's viewer if it throws.
+- pdf.js's runtime data can't ship as plugin files: only `main.js`,
+  `manifest.json` and `styles.css` are installed. CMaps, standard fonts
+  and ICC profiles come from Obsidian's own copy (they don't depend on
+  pdf.js's version). The wasm decoders do, so pdf.js 6's are inlined in
+  main.js (14a).
+- Two apps, and a sync service, writing one paper's JSON: per-annotation
+  merge on every write; per-paper files keep conflicts small.
 
 ## Development notes
 

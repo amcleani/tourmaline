@@ -1,0 +1,10 @@
+{
+  "id": "tourmaline",
+  "name": "Tourmaline",
+  "version": "0.1.0",
+  "minAppVersion": "1.16.1",
+  "description": "Read PDFs in Tourmaline's viewer, in tabs and in embeds.",
+  "author": "amcleani",
+  "authorUrl": "https://github.com/amcleani/tourmaline",
+  "isDesktopOnly": true
+}

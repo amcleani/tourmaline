@@ -19,6 +19,7 @@ npm test                               # all Vitest tests
 npx vitest run test/registry.test.ts   # one file;  add  -t "name"  for one test
 npm run typecheck
 npm run build                          # also required before any cargo command: the crate embeds dist/
+npm run build:obsidian                 # the Obsidian plugin, into obsidian/dist/ (see Obsidian plugin below)
 cd src-tauri && ~/.cargo/bin/cargo test [name]
 cd src-tauri && CARGO_TARGET_DIR=target/clippy ~/.cargo/bin/cargo clippy --all-targets -- -D warnings
 ```
@@ -386,6 +387,44 @@ holding focus.
 - An accessibility check: `axe-core` (dev dependency) can be loaded into
   the running UI from `/node_modules/axe-core/axe.min.js` and run with
   `axe.run(document)`.
+
+**Obsidian plugin (phase 14, `obsidian/`).** A second host for the same
+frontend code, built by `obsidian/vite.config.ts` (`npm run build:obsidian`;
+`TOURMALINE_PLUGIN_DIR=<vault>/.obsidian/plugins/tourmaline` writes it
+there, `-- --mode development` unminified with a source map) into one
+CommonJS `main.js` with React, pdf.js and pdf.js's worker (a `?raw` string run
+from a blob URL, `obsidian/src/pdfjs.ts`), plus `styles.css` and
+`manifest.json`. `obsidian`, `electron`, `@codemirror/*` and `@lezer/*` are
+external (Obsidian provides them). CMaps, standard fonts and ICC profiles are
+Obsidian's own (`app://obsidian.md/lib/pdfjs/`); the wasm decoders (JBIG2,
+OpenJPEG, qcms) must match the worker, so pdf.js 6's are inlined as data
+URLs and served by the loader's `BinaryDataFactory` (`configurePdfJs` in
+`src/pdf/loader.ts` with `files`; the desktop app configures its own in
+`main.tsx`). CSS: the
+desktop stylesheets are imported too, and `obsidian/scopeCss.ts` (a PostCSS
+plugin) prefixes every rule from `src/styles/` with `.tourmaline` and drops
+`:root`/`html`/`body` rules; `obsidian/src/styles.css` maps Tourmaline's
+tokens to Obsidian's theme variables. `takeover.ts` is the only user of
+Obsidian's unofficial `viewRegistry`/`embedRegistry`: it gives `.pdf` files
+to `TourmalineView` (`view.ts`, a `FileView`) and PDF embeds to
+`TourmalineEmbed` (`embed.ts`), and gives them back (setting "Open PDFs in
+Tourmaline"; open tabs and reading-view embeds switch at once). Both render
+`Reader.tsx` (PdfViewer plus a toolbar in the full view, a page count and
+an Open button in an embed; an embed never takes focus, `autoFocus`).
+Subpaths `#page=`/`#height=` (`subpath.ts`) come as the embed's subpath or the
+view's ephemeral state. Actions are one table, `commands.ts`: each
+becomes an Obsidian command (palette, the user's hotkeys) and the view's
+own `Scope` takes their `keys` (Ctrl+=/-/0 zoom the PDF, not Obsidian);
+toolbar buttons call the same `ReaderHandle` methods. Reading places are
+in the plugin's data (`places.ts`, by path, written at most every 10 s and
+when a PDF closes) until annotations get their store (14b). PdfViewer does
+nothing while it has no size (an inactive tab, or a Live Preview embed,
+which Obsidian builds hidden): its viewport keeps the last real size, and
+it restores, relayouts and reports only once shown.
+Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
+plugin built into its `.obsidian/plugins/tourmaline/`), never in the
+Academia vault; Obsidian's DevTools console refuses pasted code, so debug
+with temporary output in the plugin itself.
 
 **Security.** CSP is set in `src-tauri/tauri.conf.json` (includes
 `'wasm-unsafe-eval'` for pdf.js decoders); window permissions are in

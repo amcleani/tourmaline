@@ -1,0 +1,67 @@
+/*
+ * The plugin's own styles. The desktop app's stylesheets come before this
+ * one, every rule scoped to .tourmaline by the build (obsidian/vite.config.ts),
+ * which drops their :root, html and body rules: Tourmaline's tokens are
+ * Obsidian's theme variables here. (--text-muted has the same name and
+ * meaning in both, so it is Obsidian's.)
+ */
+.tourmaline {
+  --bg: var(--background-primary);
+  --surface: var(--background-primary);
+  --surface-2: var(--background-secondary);
+  --text: var(--text-normal);
+  --border: var(--background-modifier-border);
+  --accent: var(--interactive-accent);
+  --accent-contrast: var(--text-on-accent);
+  --focus: var(--interactive-accent);
+  --danger-bg: rgba(var(--color-red-rgb), 0.12);
+  --danger-text: var(--text-error);
+  --page-bg: var(--background-secondary);
+  --overlay: rgb(0 0 0 / 0.35);
+  --focus-dim: rgb(24 24 28 / 0.62);
+  --radius: var(--radius-s);
+}
+
+.tourmaline-view.view-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+.tourmaline-reader {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tourmaline-reader .viewer-scroll { min-height: 0; }
+
+.tourmaline-toolbar,
+.tourmaline-embed-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+.tourmaline-toolbar-gap { flex: 1; }
+.tourmaline-page-input {
+  width: 4em;
+  text-align: right;
+}
+.tourmaline-page-count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+.tourmaline-embed-bar { justify-content: flex-end; padding: 0 var(--size-4-1); }
+.tourmaline-icon { display: inline-flex; }
+
+.tourmaline-embed {
+  position: relative;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  max-width: 100%;
+}

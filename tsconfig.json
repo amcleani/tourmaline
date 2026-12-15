@@ -14,5 +14,6 @@
     "noEmit": true,
     "types": ["vite/client", "vitest/globals"]
   },
-  "include": ["src", "test", "vite.config.ts"]
+  "include": ["src", "test", "vite.config.ts", "obsidian"],
+  "exclude": ["obsidian/dist", "obsidian/vite.config.ts"]
 }

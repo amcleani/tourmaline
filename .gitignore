@@ -9,3 +9,6 @@ public/pdfjs/
 .claude/worktrees/
 .dev-data/
 public/mathjax/
+
+# Obsidian plugin build
+obsidian/dist/
