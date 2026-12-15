@@ -105,22 +105,23 @@ export interface PaperToExport {
  * The papers whose notes are behind their annotations, by citekey (then
  * unlinked ones); also those exported before records were kept (changes
  * null). Papers never exported aren't listed, nor those with neither a file
- * chosen to export to nor an entry in the bibliography.
+ * chosen to export to nor a citekey.
  */
 export async function papersToExport(
-  citations: VaultSettings["citations"],
+  citations: VaultSettings["citations"] | null,
   settings: ExportSettings,
   categories: readonly Category[],
-  bibliography: Bibliography,
+  bibliography: Bibliography | null,
   vault: string | null = null,
 ): Promise<PaperToExport[]> {
   // Each paper's lookups are independent: all at once, kept in citekey order.
   const papers = await Promise.all(
     (await annotatedWorks()).map(async (doc): Promise<PaperToExport | null> => {
-      const bib = doc.citekey ? bibliography.get(doc.citekey) : undefined;
+      const bib = doc.citekey ? bibliography?.get(doc.citekey) : undefined;
       const entry = bib ? citationVariables(bib) : { citekey: doc.citekey ?? "" };
       const chosen = (await getState(exportFileKey(doc.workId))) || null;
-      const place = exportPlace(chosen, vault, citations, settings, bib ? entry : null);
+      // A citekey whose entry isn't in the bibliography still names its note, as for the open paper.
+      const place = exportPlace(chosen, vault, citations, settings, doc.citekey ? entry : null);
       if (!place) return null;
       const notePath = place.path;
       const record = await loadExportRecord(doc.workId, notePath);

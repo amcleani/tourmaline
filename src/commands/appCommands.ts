@@ -712,7 +712,8 @@ export function appCommands(a: AppActions): Command[] {
       title: "Export all papers with changes…",
       keywords: ["obsidian", "vault", "every", "batch", "update", "notes", "library", "sync"],
       menu: { menu: "Export", group: 1, order: 6 },
-      when: (ctx) => ctx.hasVault && ctx.hasBibliography && !ctx.exportingAll,
+      // Papers may export to files of their own, without a vault or bibliography.
+      when: (ctx) => !ctx.exportingAll,
       run: a.exportAllChanged,
     },
     {

@@ -324,7 +324,7 @@ describe("exporting to a file of the user's choice", () => {
   it("starts a new file with a title and the section alone, images beside it as plain links, then updates it", async () => {
     expect(await toFile([highlight(1), area(2)])).toMatchObject({ status: "written", path: FILE, created: true, count: 2 });
     const text = notes.get(FILE)!.text;
-    expect(text).toMatch(/^# Grounding Generalizations\n\n%% tourmaline:begin %%\n/);
+    expect(text).toMatch(/^# Grounding Generalizations\n\n%% tourmaline:begin w %%\n/);
     expect(text).not.toContain("# Annotations");
     expect(text).toContain("![](tourmaline-hl-000002.png)");
     expect(images).toEqual(["beside/tourmaline-hl-000002.png"]);
@@ -332,7 +332,7 @@ describe("exporting to a file of the user's choice", () => {
     // The user writes after it; the next export replaces only the section.
     notes.set(FILE, { text: text + "\nMy thoughts.\n", version: 7 });
     expect(await toFile([highlight(1), area(2), highlight(3)])).toMatchObject({ status: "written", created: false });
-    expect(notes.get(FILE)!.text).toMatch(/\^hl-000003\n%% tourmaline:end %%\n\nMy thoughts\.\n$/);
+    expect(notes.get(FILE)!.text).toMatch(/\^hl-000003\n%% tourmaline:end w %%\n\nMy thoughts\.\n$/);
     // Records are kept under the file's path, as for a note.
     expect(state.has(`export.blocks:w:${FILE}`)).toBe(true);
   });
@@ -343,9 +343,35 @@ describe("exporting to a file of the user's choice", () => {
     expect(asked).toMatchObject([{ kind: "preview", path: FILE, plan: { removed: [{ blockId: "hl-000002", linkedFrom: [] }] } }]);
   });
 
+  it("lets several papers share the file, each updating only its own section", async () => {
+    const other = (annotations: Annotation[]) =>
+      runExport({ ...job(annotations), vault: null, vaultSettings: null, place: { kind: "file", path: FILE }, title: "Other", workId: "w2" });
+    await toFile([highlight(1)]);
+    expect(await other([highlight(5)])).toMatchObject({ status: "written", created: false });
+    expect(asked).toEqual([]);
+    await toFile([highlight(1), highlight(2)]);
+    const text = notes.get(FILE)!.text;
+    expect(text).toContain("^hl-000002\n%% tourmaline:end w %%\n\n%% tourmaline:begin w2 %%\n");
+    expect(text).toMatch(/\^hl-000005\n%% tourmaline:end w2 %%\n$/);
+    expect(asked).toEqual([]);
+  });
+
+  it("takes over the unmarked section it wrote there before sections had ids", async () => {
+    await toFile([highlight(1)]);
+    // As Tourmaline 0.8.0 wrote it: plain markers.
+    const old = notes.get(FILE)!.text.replace(/ w %%/g, " %%");
+    notes.set(FILE, { text: old + "\nMine.\n", version: 3 });
+    expect(await toFile([highlight(1), highlight(2)])).toMatchObject({ status: "written" });
+    const text = notes.get(FILE)!.text;
+    expect(text).not.toContain("%% tourmaline:begin %%");
+    expect(text.match(/tourmaline:begin/g)).toHaveLength(1);
+    expect(text).toMatch(/\^hl-000002\n%% tourmaline:end w %%\n\nMine\.\n$/);
+    expect(asked).toEqual([]);
+  });
+
   it("puts a file chosen inside the vault's section after its title, as a vault note", async () => {
     const result = await runExport({ ...job([highlight(1)]), place: { kind: "vault", path: "Reading/Mine.md", chosen: true }, title: "Mine" });
     expect(result).toMatchObject({ status: "written", path: "Reading/Mine.md" });
-    expect(notes.get("Reading/Mine.md")!.text).toMatch(/^# Mine\n\n%% tourmaline:begin %%\n/);
+    expect(notes.get("Reading/Mine.md")!.text).toMatch(/^# Mine\n\n%% tourmaline:begin w %%\n/);
   });
 });

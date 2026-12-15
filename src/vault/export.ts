@@ -2,7 +2,9 @@
 // one section of one note, between `%% tourmaline:begin %%` and
 // `%% tourmaline:end %%`; everything outside it is the user's and is never
 // rewritten. By default the section sits under `# Annotations` in the
-// literature note (PLAN.md, "Where highlights go").
+// literature note (PLAN.md, "Where highlights go"). In a file the user
+// chose (phase 13), which several papers may share, each paper's markers
+// carry its work id: `%% tourmaline:begin <work id> %%`.
 //
 // This module is pure: rendering the section and merging it into a note's
 // text. Reading and writing files is App.tsx's (through platform/index.ts).
@@ -14,6 +16,10 @@ import { renderTemplate } from "./templates";
 
 export const REGION_BEGIN = "%% tourmaline:begin %%";
 export const REGION_END = "%% tourmaline:end %%";
+
+/** The marker lines of a section: plain, or for one paper (`id`, its work id) in a shared file. */
+const markers = (id?: string) =>
+  id ? { begin: `%% tourmaline:begin ${id} %%`, end: `%% tourmaline:end ${id} %%` } : { begin: REGION_BEGIN, end: REGION_END };
 
 /** The highlights section: every highlight, rendered with the highlight template, one after another. */
 export const DEFAULT_SECTION_TEMPLATE = `{{#each highlights}}
@@ -229,7 +235,11 @@ export function chosenPlace(file: string, vault: string | null): ExportPlace {
   const f = plain(file);
   const v = vault ? plain(vault) : null;
   // Windows paths: case doesn't matter.
-  if (v && f.toLowerCase().startsWith(v.toLowerCase() + "/")) return { kind: "vault", path: f.slice(v.length + 1), chosen: true };
+  if (v && f.toLowerCase().startsWith(v.toLowerCase() + "/")) {
+    const path = f.slice(v.length + 1);
+    // The vault's own commands keep out of hidden folders (.obsidian, .trash…): such a file is written as any other file.
+    if (!path.split("/").some((part) => part.startsWith("."))) return { kind: "vault", path, chosen: true };
+  }
   return { kind: "file", path: file };
 }
 
@@ -496,19 +506,34 @@ function proseLines(text: string): Line[] {
   return out;
 }
 
-/** Tourmaline's section in a note, if it has one. Throws NoteFormatError if its markers are muddled. */
-export function findRegion(text: string): Region | null {
+/**
+ * Tourmaline's section in a note, if it has one: the plain one, or the one
+ * of the paper `id` (a shared file). Throws NoteFormatError if its markers
+ * are muddled.
+ */
+export function findRegion(text: string, id?: string): Region | null {
+  const { begin, end } = markers(id);
   const prose = proseLines(text);
-  const begins = prose.filter((l) => l.text.trim() === REGION_BEGIN);
-  const ends = prose.filter((l) => l.text.trim() === REGION_END);
+  const begins = prose.filter((l) => l.text.trim() === begin);
+  const ends = prose.filter((l) => l.text.trim() === end);
   if (begins.length === 0 && ends.length === 0) return null;
   if (begins.length !== 1 || ends.length !== 1 || ends[0].start < begins[0].start) {
-    throw new NoteFormatError(
-      `its Tourmaline section is unclear: it should have one "${REGION_BEGIN}" line, then one "${REGION_END}" line`,
-    );
+    throw new NoteFormatError(`its Tourmaline section is unclear: it should have one "${begin}" line, then one "${end}" line`);
   }
   const body = text.slice(begins[0].next, ends[0].start).replace(/\r?\n$/, "");
   return { start: begins[0].start, end: ends[0].next, body };
+}
+
+/** Which section of a note is a paper's: its own (`id`), or, before sections had ids, a plain one it wrote (`adoptPlain`). */
+export interface SectionOf {
+  id?: string;
+  adoptPlain?: boolean;
+}
+
+/** A paper's section in a note (see SectionOf). */
+export function paperRegion(text: string, of: SectionOf = {}): Region | null {
+  if (!of.id) return findRegion(text);
+  return findRegion(text, of.id) ?? (of.adoptPlain ? findRegion(text) : null);
 }
 
 /** The `^hl-…` block ids in some markdown. */
@@ -525,7 +550,10 @@ export const normaliseSection = (body: string) =>
     .join("\n")
     .trim();
 
-const regionText = (body: string) => `${REGION_BEGIN}\n${body}\n${REGION_END}\n`;
+const regionText = (body: string, id?: string) => {
+  const { begin, end } = markers(id);
+  return `${begin}\n${body}\n${end}\n`;
+};
 
 const headingLevel = (line: string) => /^(#{1,6})(?:\s|$)/.exec(line)?.[1].length ?? 0;
 const sameHeading = (a: string, b: string) => a.trim().replace(/\s+/g, " ") === b.trim().replace(/\s+/g, " ");
@@ -543,20 +571,28 @@ export interface Merge {
  * which is added at the end of the note if missing, or at the end of a
  * separate note. `note` is null when the note doesn't exist yet; it is then
  * `newNote` (the new-note template's output) plus the section. Keeps the
- * note's line endings.
+ * note's line endings. `of`: whose section, in a file several papers share
+ * (a plain section it adopts gets its id).
  */
-export function mergeIntoNote(note: string | null, body: string, s: Pick<ExportSettings, "destination" | "heading">, newNote = ""): Merge {
+export function mergeIntoNote(
+  note: string | null,
+  body: string,
+  s: Pick<ExportSettings, "destination" | "heading">,
+  newNote = "",
+  of: SectionOf = {},
+): Merge {
   const heading = s.destination === "heading" ? s.heading : null;
+  const section = regionText(body, of.id);
   if (note === null) {
     const start = newNote.replace(/\s+$/, "");
-    const parts = [start, heading, regionText(body)].filter(Boolean);
+    const parts = [start, heading, section].filter(Boolean);
     return { text: parts.join("\n\n"), previous: null };
   }
   const eol = note.includes("\r\n") ? "\r\n" : "\n";
   const withEol = (t: string) => (eol === "\n" ? t : t.replace(/\n/g, eol));
-  const region = findRegion(note);
+  const region = paperRegion(note, of);
   if (region) {
-    const text = note.slice(0, region.start) + withEol(regionText(body)) + note.slice(region.end);
+    const text = note.slice(0, region.start) + withEol(section) + note.slice(region.end);
     return { text, previous: region.body };
   }
   const under = heading ? proseLines(note).find((l) => headingLevel(l.text) > 0 && sameHeading(l.text, heading)) : undefined;
@@ -564,11 +600,11 @@ export function mergeIntoNote(note: string | null, body: string, s: Pick<ExportS
     // A blank line after the heading, the section, then a blank line before what followed.
     const rest = note.slice(under.next).replace(/^(?:[ \t]*\r?\n)+/, "");
     const head = note.slice(0, under.next) + (under.next === note.length && !note.endsWith("\n") ? eol : "");
-    const text = head + eol + withEol(regionText(body)) + (rest ? eol + rest : "");
+    const text = head + eol + withEol(section) + (rest ? eol + rest : "");
     return { text, previous: null };
   }
   const trimmed = note.replace(/\s+$/, "");
-  const added = [heading, regionText(body)].filter(Boolean).join("\n\n");
+  const added = [heading, section].filter(Boolean).join("\n\n");
   return { text: (trimmed ? trimmed + eol + eol : "") + withEol(added), previous: null };
 }
 

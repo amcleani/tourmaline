@@ -15,6 +15,7 @@ import {
   mergeIntoNote,
   NoteFormatError,
   normaliseSection,
+  paperRegion,
   parseExportSettings,
   renderSection,
   settingsFor,
@@ -216,6 +217,32 @@ describe("where a paper exports (phase 13)", () => {
     expect(chosenPlace("C:\\Users\\me\\Vault\\Reading\\x.md", "C:/Users/me/vault")).toEqual({ kind: "vault", path: "Reading/x.md", chosen: true });
     expect(chosenPlace("C:/Users/me/Vault2/x.md", "C:/Users/me/Vault")).toEqual({ kind: "file", path: "C:/Users/me/Vault2/x.md" });
     expect(chosenPlace("D:/x.md", null)).toEqual({ kind: "file", path: "D:/x.md" });
+    // In a hidden folder of the vault (the vault's commands keep out of those): written as a file.
+    expect(chosenPlace("C:/Users/me/Vault/.drafts/x.md", "C:/Users/me/Vault")).toEqual({ kind: "file", path: "C:/Users/me/Vault/.drafts/x.md" });
+  });
+
+  it("several papers share a chosen file, each in a section marked with its id", () => {
+    const s = { destination: "note" as const, heading: "# Annotations" };
+    const one = mergeIntoNote(null, "A's highlights", s, "# Reading", { id: "w-a" }).text;
+    expect(one).toBe("# Reading\n\n%% tourmaline:begin w-a %%\nA's highlights\n%% tourmaline:end w-a %%\n");
+    const two = mergeIntoNote(one, "B's highlights", s, "", { id: "w-b" }).text;
+    expect(two).toContain("%% tourmaline:end w-a %%\n\n%% tourmaline:begin w-b %%\nB's highlights\n%% tourmaline:end w-b %%\n");
+    const again = mergeIntoNote(two, "A's highlights, more", s, "", { id: "w-a" });
+    expect(again.previous).toBe("A's highlights");
+    expect(findRegion(again.text, "w-a")?.body).toBe("A's highlights, more");
+    expect(findRegion(again.text, "w-b")?.body).toBe("B's highlights");
+    // Marked sections are not the plain one (a literature note's), and the other way round.
+    expect(findRegion(again.text)).toBeNull();
+    expect(findRegion("%% tourmaline:begin %%\nX\n%% tourmaline:end %%\n", "w-a")).toBeNull();
+  });
+
+  it("a paper adopts the plain section it wrote before sections had ids", () => {
+    const s = { destination: "note" as const, heading: "# Annotations" };
+    const old = "# Mine\n\n%% tourmaline:begin %%\nold\n%% tourmaline:end %%\n\nAfter.\n";
+    expect(paperRegion(old, { id: "w-a" })).toBeNull();
+    expect(paperRegion(old, { id: "w-a", adoptPlain: true })?.body).toBe("old");
+    const merged = mergeIntoNote(old, "new", s, "", { id: "w-a", adoptPlain: true });
+    expect(merged).toEqual({ text: "# Mine\n\n%% tourmaline:begin w-a %%\nnew\n%% tourmaline:end w-a %%\n\nAfter.\n", previous: "old" });
   });
 
   it("the chosen file first, else the literature note, else nowhere", () => {

@@ -56,9 +56,6 @@ import {
   setTextSample,
   setUiScale,
   showInFolder,
-  chooseExportFile,
-  exportFileKey,
-  forgetExportFile,
   vaultFileExists,
   type DocumentInfo,
   type OpenedDocument,
@@ -88,6 +85,7 @@ import {
   type SectionInput,
 } from "./vault/export";
 import { useVaultIndex } from "./vault/useVaultIndex";
+import { useExportFile } from "./vault/useExportFile";
 import { setWikilinkContext, wikilinkUrl, type Wikilink } from "./notes/wikilinks";
 import { noteWikilinks } from "./notes/markdown";
 import { literatureNotePath, obsidianUrl, renderHighlight } from "./vault/notes";
@@ -1012,23 +1010,17 @@ export function App() {
 
   // Where the open paper exports (phase 13): the file chosen for it
   // (Export › Export to a file…), else its literature note.
-  const [exportFile, setExportFile] = useState<{ workId: string; path: string | null } | null>(null);
-  useEffect(() => {
-    if (!activeWork) return;
-    let stale = false;
-    getState(exportFileKey(activeWork))
-      .then((path) => !stale && setExportFile({ workId: activeWork, path: path || null }))
-      .catch((e) => console.error("Could not read where the paper exports", e));
-    return () => {
-      stale = true;
-    };
-  }, [activeWork]);
+  const exportFile = useExportFile(activeWork);
+  const exportFilePath = exportFile.path;
   const exportEntry = activeTab?.citekey ? bibliography?.get(activeTab.citekey) : undefined;
+  const activeCitekey = activeTab?.citekey ?? null;
   const activePlace = useMemo(() => {
     // Until the chosen file is known, nowhere (not the literature note by mistake).
-    if (!activeWork || exportFile?.workId !== activeWork) return null;
-    return exportPlace(exportFile.path, vault, vaultSettings?.citations ?? null, exportSettings, exportEntry ? citationVariables(exportEntry) : null);
-  }, [activeWork, exportFile, vault, vaultSettings, exportSettings, exportEntry]);
+    if (!activeWork || exportFilePath === undefined) return null;
+    // A citekey whose entry isn't (yet) in the bibliography still names its note.
+    const entry = exportEntry ? citationVariables(exportEntry) : activeCitekey ? { citekey: activeCitekey } : null;
+    return exportPlace(exportFilePath, vault, vaultSettings?.citations ?? null, exportSettings, entry);
+  }, [activeWork, exportFilePath, vault, vaultSettings, exportSettings, exportEntry, activeCitekey]);
 
   // `[[` in notes: the vault's notes, and the note the text will end up in
   // (for relative links), written as the vault's "New link format" asks.
@@ -1160,7 +1152,6 @@ export function App() {
   const [exportRun, setExportRun] = useState<{ index: number; total: number } | null>(null);
   const stopRun = useRef(false);
   const exportAll = async (papers: PaperToExport[], preset: ExportPreset, named: boolean) => {
-    if (!vault || !vaultSettings) return;
     if (exporting.current) {
       setNotice("Nothing was exported: another export is still running.");
       return;
@@ -1218,10 +1209,9 @@ export function App() {
       const entry = sectionInput(tab, [], null).entry;
       const title = exportTitle(entry, tab.pdf ? await pdfTitle(tab.pdf) : null, tab.name);
       const name = `${title.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Annotations"}.md`;
-      const path = await chooseExportFile(tab.workId, name, vault);
-      if (!path) return;
-      promptWhenPlaced.current = path;
-      setExportFile({ workId: tab.workId, path });
+      const path = await exportFile.choose(tab.workId, name, vault);
+      // The prompt only if the paper is still the open one.
+      if (path && latest.current.activeTab?.workId === tab.workId) promptWhenPlaced.current = path;
     } catch (e) {
       reportError("Could not choose the file to export to", e);
     }
@@ -1229,18 +1219,17 @@ export function App() {
   /** A file was just chosen: the export prompt opens once the paper's place is that file. */
   const promptWhenPlaced = useRef<string | null>(null);
   useEffect(() => {
-    if (!promptWhenPlaced.current || exportFile?.path !== promptWhenPlaced.current || !activePlace) return;
+    if (!promptWhenPlaced.current || exportFilePath !== promptWhenPlaced.current || !activePlace) return;
     promptWhenPlaced.current = null;
     latest.current.requestExport();
-  }, [activePlace, exportFile]);
+  }, [activePlace, exportFilePath]);
 
   /** Export › Export to the literature note again: forgets the paper's chosen file. */
   const forgetFile = async () => {
     const work = latest.current.activeTab?.workId;
     if (!work) return;
     try {
-      await forgetExportFile(work);
-      setExportFile({ workId: work, path: null });
+      await exportFile.forget(work);
       setNotice(latest.current.activeTab?.citekey ? "This paper exports to its literature note again" : "This paper no longer exports to a file");
     } catch (e) {
       reportError("Could not forget the export file", e);
@@ -2607,12 +2596,12 @@ export function App() {
             onCancel={() => setDialog(null)}
           />
         )}
-        {dialog === "exportAll" && vaultSettings && bibliography && (
+        {dialog === "exportAll" && (
           <ExportAllDialog
             presets={exportSettings.presets}
             startWith={defaultPreset(exportSettings).id}
             categories={liveCategories}
-            load={() => papersToExport(vaultSettings.citations, exportSettings, categories, bibliography, vault)}
+            load={() => papersToExport(vaultSettings?.citations ?? null, exportSettings, categories, bibliography, vault)}
             onExport={(papers, choices, preset) => {
               setDialog(null);
               void exportAll(papers, preset ?? { id: "custom", name: "your choice", filter: choices.filter, groupBy: choices.groupBy }, preset !== null);

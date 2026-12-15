@@ -127,12 +127,17 @@ fn export_file_of(db: &Db, work_id: &str) -> Result<PathBuf> {
 async fn choose_export_file(app: AppHandle, work_id: String, suggested_name: String, folder: Option<PathBuf>) -> Result<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     blocking(app, move |app, db| {
+        // An existing note keeps everything but Tourmaline's section, whatever Windows' "replace?" says.
         let mut dialog = app
             .dialog()
             .file()
-            .set_title("Export annotations to")
+            .set_title("Export annotations to (an existing note keeps all but Tourmaline's section)")
             .add_filter("Markdown", &["md"])
             .set_file_name(&suggested_name);
+        // Modal to the window: nothing else can happen in the app meanwhile.
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
         // Where this paper's file was, else where the page suggests (the vault).
         let start = export_file_of(db, &work_id).ok().and_then(|p| p.parent().map(PathBuf::from)).or(folder);
         if let Some(dir) = start.filter(|d| d.is_dir()) {

@@ -27,6 +27,7 @@ import {
   normaliseSection,
   NoteFormatError,
   noteSettings,
+  paperRegion,
   parseExportRecord,
   renderAnnotation,
   renderSection,
@@ -37,6 +38,7 @@ import {
   type ExportRecord,
   type ExportSettings,
   type SectionInput,
+  type SectionOf,
 } from "./export";
 import type { VaultSettings } from "./notes";
 import { renderTemplate } from "./templates";
@@ -141,11 +143,12 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
   const path = place.path;
   const at = noteAt(job, place);
   const note = await at.read();
-  const previous = (() => {
-    if (note === null) return null;
-    return findRegion(note.text)?.body ?? null;
-  })();
   const record = await loadExportRecord(job.workId, path);
+  const oldHash = await getState(sectionStateKey(job.workId, path));
+  // A chosen file may hold several papers' sections, each marked with its
+  // work id; one this paper wrote there before sections had ids is adopted.
+  const of: SectionOf = isChosen(place) ? { id: job.workId, adoptPlain: record !== null || oldHash !== null } : {};
+  const previous = note === null ? null : (paperRegion(note.text, of)?.body ?? null);
   const known = record?.blocks ?? {};
   // Each annotation's text, rendered once for the section and the record.
   const rendered = new Map<string, string>();
@@ -182,12 +185,12 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
         : settings.destination === "heading" && job.vaultSettings
           ? renderTemplate(noteSettings(job.vaultSettings.citations, settings).noteTemplate, input.entry)
           : "";
-  const merge = mergeIntoNote(note?.text ?? null, body, settings, newNote);
+  const merge = mergeIntoNote(note?.text ?? null, body, settings, newNote, of);
   // A section that wouldn't read back as written (a marker line or an
   // unclosed code fence from a template or note) would lock the note.
   const readBack = (() => {
     try {
-      return findRegion(merge.text)?.body ?? null;
+      return findRegion(merge.text, of.id)?.body ?? null;
     } catch {
       return null;
     }
@@ -205,7 +208,6 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
     created: note === null,
   });
 
-  const oldHash = await getState(sectionStateKey(job.workId, path));
   const sectionWasOurs = previous !== null && oldHash === (await sectionHash(previous));
   const remember = async () => {
     const blocks = Object.fromEntries(written.map((a) => [a.blockId, render(a)]));

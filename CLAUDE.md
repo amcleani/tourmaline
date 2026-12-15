@@ -259,7 +259,8 @@ state `export.section:<work id>:<note path>`) or removing blocks any note links 
 (`find_block_links`), copy area images (`export_image`), then `write_note`
 with the SHA it read (refused if the note changed meanwhile); a section that
 wouldn't read back intact is refused before writing. The only
-vault writes are these commands in `vault.rs` (only into the chosen vault): `.md` notes and
+vault writes are these commands in `vault.rs` (only into the chosen vault;
+outside it, only the export files the user picked, see phase 13 below): `.md` notes and
 `tourmaline-hl-xxxxxx.png` images, at plain relative paths that stay inside
 the vault and out of hidden folders. Export settings (destination, heading,
 templates, note overrides, presets, per-category templates) are app state
@@ -288,7 +289,7 @@ writing, `runExport` asks `preview` (`ExportPreviewDialog`: added, updated,
 removed with the notes linking to them) when blocks would leave the note,
 when asked (Export › Preview export), and always for Export selected.
 Export › Export all papers with changes (`src/vault/exportAll.ts`):
-`annotated_works` lists papers with a citekey and annotations (each with
+`annotated_works` lists papers with annotations, linked ones first (each with
 the latest existing file their annotations are placed on, never a new
 version not yet re-anchored), `changesSince` compares annotation times with
 each record (`exportedAt` is when the annotations were read; `writtenAt`
@@ -311,8 +312,14 @@ starting "# title" (`exportTitle`: entry, else `pdfTitle`, else file
 name); outside the vault area images go beside it as `![](name)`
 (`SectionInput.plainImages`, which the status must use too) and no vault
 is searched for links. Records are keyed by the place's path.
-`annotated_works` now lists unlinked works too; `papersToExport` keeps
-those with a chosen file. `highlightTemplateFor` picks a category's own
+Several papers may share one chosen file: there each paper's markers
+carry its work id (`%% tourmaline:begin <work id> %%`, `findRegion(text,
+id)`, `paperRegion`/`SectionOf`; a plain section the paper wrote there
+before is adopted). A file in a hidden vault folder counts as outside it.
+`useExportFile` holds the open paper's chosen file (undefined while read;
+a choice for another paper isn't shown on the open one). Export all needs
+neither vault nor bibliography; `papersToExport` keeps unlinked papers
+with a chosen file, and a citekey without an entry still names its note. `highlightTemplateFor` picks a category's own
 template (export and Copy as Markdown). Try it on
 `.dev-data/test-vault` (a copy of the vault's settings and notes), never on
 the real vault.

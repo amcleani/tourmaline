@@ -205,6 +205,37 @@ describe("papers to export", () => {
   });
 });
 
+describe("papers that export to a file of their own", () => {
+  it("are listed linked or not, even with no bibliography; a linked one without an entry keeps its note", async () => {
+    works = [doc("a", "Alpha2020"), doc("f", null)];
+    library.set("w-a", [hl("a", 1)]);
+    library.set("w-f", [hl("f", 1)]);
+    await exportNow("a", "Alpha2020");
+    state.set("export.file:w-f", "D:/Reading/f notes.md");
+    await runExport({
+      ...job(),
+      vault: null,
+      vaultSettings: null,
+      workId: "w-f",
+      place: { kind: "file", path: "D:/Reading/f notes.md" },
+      input: { annotations: library.get("w-f")!, categories: [], pageLabel: (p) => String(p + 1), entry: { citekey: "" } },
+    });
+    // Both changed since.
+    library.set("w-a", [hl("a", 1, { note: "x", updated: Date.now() + 1000 })]);
+    library.set("w-f", [hl("f", 1, { note: "x", updated: Date.now() + 1000 })]);
+    const papers = await papersToExport(null, DEFAULT_EXPORT_SETTINGS, [], null);
+    expect(papers.map((p) => [p.label, p.place])).toEqual([
+      // No Citations settings: a linked paper has no note to go to.
+      ["f.pdf", { kind: "file", path: "D:/Reading/f notes.md" }],
+    ]);
+    const withNotes = await papersToExport(citations, DEFAULT_EXPORT_SETTINGS, [], null);
+    expect(withNotes.map((p) => [p.label, p.notePath])).toEqual([
+      ["@Alpha2020", "Notes/@Alpha2020.md"],
+      ["f.pdf", "D:/Reading/f notes.md"],
+    ]);
+  });
+});
+
 describe("exporting the papers", () => {
   it("exports each with its PDF's page labels, goes on past one that fails, and asks the usual questions", async () => {
     works = [doc("a", "Alpha2020"), doc("b", "Beta2021")];
