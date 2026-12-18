@@ -15,6 +15,7 @@
     "build:fixtures": "node scripts/build-fixtures.mjs",
     "tauri": "tauri",
     "build:obsidian": "vite build -c obsidian/vite.config.ts",
+    "check:obsidian": "node scripts/check-plugin-release.mjs",
     "dev:obsidian": "vite build -c obsidian/vite.config.ts --watch --mode development"
   },
   "dependencies": {

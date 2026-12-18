@@ -3,7 +3,7 @@
   "name": "Tourmaline",
   "version": "0.1.0",
   "minAppVersion": "1.16.1",
-  "description": "Read PDFs in Tourmaline's viewer, in tabs and in embeds.",
+  "description": "Read and highlight PDFs in tabs and embeds, write notes with math on your highlights, link to them, and export them to your literature notes.",
   "author": "amcleani",
   "authorUrl": "https://github.com/amcleani/tourmaline",
   "isDesktopOnly": true

@@ -21,6 +21,45 @@ rights.
   a day; this can be turned off), or on request with **Help › Check for
   updates**. Your work is saved before an update installs.
 
+## Obsidian plugin
+
+Tourmaline also comes as a plugin for Obsidian on the desktop. It opens PDFs,
+in tabs and in `![[paper.pdf]]` embeds, in Tourmaline's own viewer, with:
+
+- highlights in your categories, area capture, and notes with your vault's
+  math macros and `[[links]]`;
+- links to a highlight, and embeds that show just its passage;
+- find and focus mode;
+- export into your literature notes, with the desktop app's templates.
+
+It is installed with [BRAT](https://github.com/TfTHacker/obsidian42-brat),
+which also keeps it up to date:
+
+1. In Obsidian, install **BRAT** from **Settings › Community plugins** and
+   enable it.
+2. From the command palette, run **BRAT: Plugins: Add a beta plugin for
+   testing**, enter `amcleani/tourmaline-obsidian` and choose **Latest version**
+   in the list (a numbered version is never updated).
+   (Not this repository: its releases are the desktop app's.)
+3. If BRAT didn't enable it, enable **Tourmaline** under **Settings ›
+   Community plugins**.
+
+It needs Obsidian 1.16.1 or later, which for now is an early access version
+(**Settings › General › Receive early access versions**); on an older one BRAT
+won't install it. To have Obsidian's own PDF viewer back,
+turn off **Open PDFs in Tourmaline** in the plugin's settings.
+
+**Where your annotations are.** The plugin keeps them in a hidden
+`.tourmaline/` folder at the top of your vault, one file per paper, and
+doesn't change the PDFs. Include that folder in your backups.
+[Obsidian Sync doesn't sync hidden folders](https://obsidian.md/help/sync/settings),
+so with it your annotations stay on the device where you made them, though
+notes you exported them to do sync.
+
+The desktop app reads and writes the same folder for papers in the vault you
+chose there, so both show the same annotations. This needs a version of the
+app later than 0.8.1.
+
 ## Features
 
 ### Reading
@@ -189,6 +228,12 @@ signing key in `TAURI_SIGNING_PRIVATE_KEY`.
 `src-tauri/Cargo.toml` and `package.json`, then push a tag such as `v0.2.0`.
 The release workflow builds and signs a draft release; publishing it
 delivers the update to installed copies.
+
+**Plugin releases** are made in a repository of their own,
+[tourmaline-obsidian](https://github.com/amcleani/tourmaline-obsidian): raise
+`version` in `obsidian/manifest.json`, push, and run its **Release plugin**
+workflow with that version. It builds the plugin from this repository and
+makes a draft release; publishing it delivers the update through BRAT.
 
 Every user-facing action is a command in the command registry
 (`src/commands/`). The menu bar, toolbar, palette, right-click menus and

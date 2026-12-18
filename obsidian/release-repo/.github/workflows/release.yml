@@ -1,0 +1,91 @@
+name: Release plugin
+
+# Started by hand (Actions > Release plugin > Run workflow): builds the plugin
+# from amcleani/tourmaline, checks it, and makes a draft release here named
+# after the version. Publishing the draft is what makes BRAT offer it.
+# Raise "version" in obsidian/manifest.json there, and push it, first.
+# The source of this file is obsidian/release-repo/ in amcleani/tourmaline.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version in obsidian/manifest.json, such as 0.1.0 (no "v")
+        required: true
+      ref:
+        description: Branch or commit of amcleani/tourmaline to build
+        default: main
+
+permissions: {}
+
+# One at a time, so that two runs can't both find no draft of a version.
+concurrency: release-plugin
+
+jobs:
+  # Runs the packages' code, so it can't write anything.
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: amcleani/tourmaline
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:obsidian
+
+      - name: Check the build and its version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/check-plugin-release.mjs "$VERSION"
+
+      - id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: obsidian/dist/
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          # A second draft for the same version would be easy to publish by mistake.
+          # A list that can't be read stops the run (the shell is bash -e).
+          existing=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF -- "$VERSION" <<< "$existing"; then
+            echo "::error::There is already a release or draft $VERSION. Raise the version, or delete the draft."
+            exit 1
+          fi
+          gh release create "$VERSION" main.js manifest.json styles.css \
+            --draft --title "$VERSION" \
+            --notes "Built from [amcleani/tourmaline@${COMMIT:0:7}](https://github.com/amcleani/tourmaline/tree/$COMMIT)."

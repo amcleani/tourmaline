@@ -554,9 +554,27 @@ notes with math, export, and the same annotations as the desktop app.
 - *Testing*: `.dev-data/test-vault` opened as its own vault in Obsidian,
   with copies of a few PDFs, and the dev build linked into its
   `.obsidian/plugins/tourmaline/`. Never the Academia vault.
-- *Release (14h)*: from GitHub releases, installed with BRAT. The desktop
-  updater reads the repo's *latest* release, so plugin releases are never
-  marked latest, or live in a separate releases repo (decided in 14h).
+- *Release (14h)*: from GitHub releases, installed with BRAT, in a
+  repository of their own, `amcleani/tourmaline-obsidian`. (Decided in 14h:)
+  - BRAT (2.2.0) takes the release whose tag has the highest version, of all
+    of a repository's releases; "latest" plays no part. If that one has no
+    `manifest.json`, it looks no further and installs nothing. In this
+    repository it would always find the desktop app's, unless the plugin's
+    version stayed above the app's for good.
+  - This repository then has only desktop releases and tags, so nothing the
+    plugin does can start `release.yml` or become the "latest" release the
+    desktop updater reads.
+  - The code stays here. The other repository has a README and a workflow
+    (their source is `obsidian/release-repo/`) that builds this public
+    repository at a given commit and drafts a release with its own token, so
+    there is no secret to keep. It is started by hand with the version, which
+    must be the manifest's.
+  - The plugin has its own version numbers, from 0.1.0, as tags without a
+    "v", as Obsidian's community directory wants. Being listed there would
+    also take a licence (neither repository has one) and `manifest.json` at
+    the root of the submitted repository, whose source Obsidian reviews.
+  - `main.js` ends with the licences of what is bundled in it, as Obsidian and
+    BRAT install nothing else they could be in.
 
 **Risks**
 - The view and embed registries are unofficial and may change with

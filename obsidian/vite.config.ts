@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { licenseComment } from "./release.ts";
 import { scopeCss } from "./scopeCss.ts";
 
 /**
@@ -44,6 +45,33 @@ function swapModules(): Plugin {
   };
 }
 
+const LICENSES = "licenses.md";
+
+/**
+ * Puts the licences Vite collects from the bundled packages (`build.license`)
+ * at the end of main.js, with those of pdf.js's decoders, which are inlined
+ * as data and so not among the modules Vite looks at.
+ */
+function licensesInMain(): Plugin {
+  return {
+    name: "tourmaline-licenses",
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const collected = bundle[LICENSES];
+        const main = bundle["main.js"];
+        if (collected?.type !== "asset" || main?.type !== "chunk") throw new Error("The licences of the bundled packages are missing.");
+        delete bundle[LICENSES];
+        const wasm = resolve(root, "node_modules/pdfjs-dist/wasm");
+        const decoders = readdirSync(wasm)
+          .filter((name) => name.startsWith("LICENSE"))
+          .map((name) => `## pdfjs-dist, wasm/${name}\n\n${readFileSync(resolve(wasm, name), "utf8").trim()}\n`);
+        main.code += licenseComment([String(collected.source), ...decoders].join("\n"));
+      },
+    },
+  };
+}
+
 /**
  * Obsidian provides these to plugins (one copy shared with its editor);
  * everything else is bundled, @codemirror/lang-markdown and @lezer/markdown
@@ -70,6 +98,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     swapModules(),
+    // A development build isn't given to anyone, and its source map must stay last.
+    mode !== "development" && licensesInMain(),
     {
       name: "tourmaline-manifest",
       generateBundle() {
@@ -87,6 +117,7 @@ export default defineConfig(({ mode }) => ({
     emptyOutDir: false,
     minify: mode !== "development",
     sourcemap: mode === "development" ? "inline" : false,
+    license: mode !== "development" && { fileName: LICENSES },
     cssCodeSplit: false,
     lib: {
       entry: resolve(import.meta.dirname, "src/main.ts"),

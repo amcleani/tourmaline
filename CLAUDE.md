@@ -20,6 +20,7 @@ npx vitest run test/registry.test.ts   # one file;  add  -t "name"  for one test
 npm run typecheck
 npm run build                          # also required before any cargo command: the crate embeds dist/
 npm run build:obsidian                 # the Obsidian plugin, into obsidian/dist/ (see Obsidian plugin below)
+npm run check:obsidian                 # is that build fit to release? (version, licences, no source map or local paths)
 cd src-tauri && ~/.cargo/bin/cargo test [name]
 cd src-tauri && CARGO_TARGET_DIR=target/clippy ~/.cargo/bin/cargo clippy --all-targets -- -D warnings
 ```
@@ -535,6 +536,15 @@ link followed in focus mode makes the step there the current one
 focus over the pages is removed (a popover, the focus bar), `Reader` gives
 it to the document. Shared components get their key hints from `SHORTCUTS`
 (`commands.ts`) through `RegistryContext`.
+Releases (14h): desktop tags `v*` are this repository's only tags and
+releases. The plugin's are in `amcleani/tourmaline-obsidian`, because BRAT
+takes a repository's highest version whatever it is; never tag or release the
+plugin here. To release it: raise `version` in `obsidian/manifest.json`, push
+main, then `gh workflow run release.yml -R amcleani/tourmaline-obsidian -f
+version=x.y.z` (tag = version, no `v`; `-f ref=` for another commit), and
+publish the draft. That workflow's source is `obsidian/release-repo/`: change
+it here and copy it there. `obsidian/release.ts` has the checks and the
+licence comment a production build ends with.
 Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
 plugin built into its `.obsidian/plugins/tourmaline/`), never in the
 Academia vault; Obsidian's DevTools console refuses pasted code, so debug
