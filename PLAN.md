@@ -325,7 +325,7 @@ silently dropped).
 | 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits ✅ |
 | 14f | **Highlight links and embeds** | A note embedding `![[x.pdf#hl=…]]` shows just that passage; clicking it opens the PDF there, and the sidebar lists the notes linking to each highlight ✅ |
 | 14g | **Obsidian plugin: search and focus mode** | In a two-column paper in Obsidian, F and the arrows step in reading order and H highlights the step; Ctrl+F finds text ✅ |
-| 14h | **Obsidian plugin: release** | The plugin installs with BRAT from a GitHub release, and the desktop app's updater still finds desktop releases |
+| 14h | **Obsidian plugin: release** | The plugin installs with BRAT from a GitHub release, and the desktop app's updater still finds desktop releases ✅ |
 
 Phases 7 (Ink) and 8 (Equation → LaTeX) were taken out of the plan for now
 (2026-10-07); the other phases keep their numbers. Set aside, in case they
