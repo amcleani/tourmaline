@@ -114,7 +114,10 @@ current page, fit zoom, and `Anchor` = page + fraction, which keeps the
 reader's place across zoom and relayout. `src/pdf/PdfViewer.tsx` renders
 canvas + pdf.js text layer per mounted page (CSS px = PDF pt × 96/72 × zoom;
 canvas × devicePixelRatio, capped) and exposes a `ViewerHandle` for
-navigation. Text content is extracted once per page (`src/pdf/textCache.ts`)
+navigation. The place is kept across a relayout from the scroll offset read while
+rendering, before the commit: shorter content makes the browser clamp it.
+`.viewer-scroll` reserves the scrollbar's room (`scrollbar-gutter`), or "Fit
+width" and the scrollbar would set each other off for ever. Text content is extracted once per page (`src/pdf/textCache.ts`)
 and shared by the text layer and search (`search.ts`, `useSearch.ts`).
 Annotations: `useAnnotations` (state, undo/redo per work; every change runs
 through one queue so quick changes apply in order) feeds `Mark`s to

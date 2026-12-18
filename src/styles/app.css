@@ -368,6 +368,7 @@ kbd {
 /* Find bar */
 .findbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
@@ -375,7 +376,9 @@ kbd {
   border-bottom: 1px solid var(--border);
 }
 .findbar-input {
-  width: min(320px, 50%);
+  /* In a very narrow pane the buttons go on a second row, and the field stays usable. */
+  flex: 0 1 320px;
+  min-width: 8em;
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -400,6 +403,9 @@ kbd {
 .viewer-scroll {
   flex: 1;
   overflow: auto;
+  /* The scrollbar's room is kept without one: else, with "Fit width", pages about as high as
+     the window get a scrollbar, shrink, lose it, grow and get it again, for ever. */
+  scrollbar-gutter: stable;
   background: var(--page-bg);
   outline-offset: -2px;
 }

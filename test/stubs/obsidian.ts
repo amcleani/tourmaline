@@ -9,6 +9,9 @@ export class TFile {
   ) {}
 }
 export class TextFileView {}
+export class FileView {
+  setEphemeralState() {}
+}
 export class Component {
   private undo: (() => void)[] = [];
   register(undo: () => void) {

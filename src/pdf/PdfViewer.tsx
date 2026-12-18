@@ -280,6 +280,13 @@ export function PdfViewer({
   // page turning out to be a different size): remember which point of which
   // page was under the focus line, and put it back there.
   const prevLayout = useRef<typeof layout>(null);
+  // Where the view was scrolled to in the previous layout. Read before the new
+  // one is in the page: much smaller content makes the browser pull the scroll
+  // position back to its end, and the place would be lost.
+  const before = useRef<{ top: number; left: number } | null>(null);
+  if (layout !== prevLayout.current && scrollRef.current?.clientHeight) {
+    before.current = { top: scrollRef.current.scrollTop, left: scrollRef.current.scrollLeft };
+  }
   /** Where the pointer was for a zoom by wheel or pinch, in the view: that point stays put. */
   const zoomFocus = useRef<{ x: number; y: number } | null>(null);
   // A pinch scales the drawn pages (a CSS transform) until it ends, then asks
@@ -308,15 +315,17 @@ export function PdfViewer({
     } else if (prev !== layout) {
       const focus = zoomFocus.current ?? { x: el.clientWidth / 2, y: el.clientHeight / 2 };
       zoomFocus.current = null;
-      const anchor = anchorAt(prev, el.scrollTop + focus.y);
+      const from = before.current ?? { top: el.scrollTop, left: el.scrollLeft };
+      const anchor = anchorAt(prev, from.top + focus.y);
       const ratio = layout.maxWidth / (prev.maxWidth || 1);
       // Horizontally too (pages are centred in the content).
       const contentWidth = (l: NonNullable<typeof layout>) => Math.max(el.clientWidth, l.maxWidth + 2 * PADDING);
-      const fromCentre = el.scrollLeft + focus.x - contentWidth(prev) / 2;
+      const fromCentre = from.left + focus.x - contentWidth(prev) / 2;
       el.scrollTop = offsetOf(layout, anchor) - focus.y;
       el.scrollLeft = contentWidth(layout) / 2 + fromCentre * ratio - focus.x;
       endPinchPreview();
     }
+    before.current = null;
     setScrollTop(el.scrollTop);
   }, [layout, visible]);
 

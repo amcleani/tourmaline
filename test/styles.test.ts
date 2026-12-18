@@ -29,4 +29,10 @@ describe("the stylesheet", () => {
     expect(bottom(".notice-region")).toBeGreaterThanOrEqual(bottom(".focus-bar") + 60);
     expect(getComputedStyle(document.querySelector(".notice-region")!).pointerEvents).toBe("none");
   });
+
+  // (Read from the text: jsdom doesn't know the property.)
+  it("keeps the pages' width whether or not they need a scrollbar", () => {
+    const rule = /^\.viewer-scroll \{([^}]*)\}/m.exec(style.textContent!)![1];
+    expect(rule).toMatch(/scrollbar-gutter: stable/);
+  });
 });

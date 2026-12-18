@@ -132,7 +132,7 @@ export class HighlightLinks {
     const leaf: WorkspaceLeaf = open;
     await workspace.revealLeaf(leaf);
     workspace.setActiveLeaf(leaf, { focus: true });
-    leaf.setEphemeralState(eState);
+    leaf.setEphemeralState({ ...eState, focus: true });
   }
 
   /** Opens the note linking to a highlight, asking which if there are several. */

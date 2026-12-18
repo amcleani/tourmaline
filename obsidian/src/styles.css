@@ -23,7 +23,8 @@
 }
 
 /* Obsidian takes the arrow off select boxes, and puts its own only on .dropdown. */
-.tourmaline select.select { appearance: auto; }
+/* And its fixed height cuts the text of ours, which have their own padding. */
+.tourmaline select.select { appearance: auto; height: auto; line-height: normal; }
 
 .tourmaline-view.view-content {
   padding: 0;
@@ -122,6 +123,10 @@
 /* The find bar and focus mode's controls have titles (with their keys): Obsidian would add tooltips of their names. */
 .tourmaline .findbar,
 .tourmaline .focus-bar { --no-tooltip: true; }
+/* The document, its pages and what floats over them are named for screen readers: only buttons show it. */
+.tourmaline .viewer-scroll,
+.tourmaline .annotation-list { --no-tooltip: true; }
+.tourmaline .viewer-scroll button { --no-tooltip: initial; }
 /* An embed of one highlight: the passage, as wide as the note. */
 .tourmaline-passage {
   display: flex;
@@ -133,6 +138,8 @@
   border-radius: var(--radius-s);
   /* Obsidian makes a tooltip of any aria-label: this one is what is already there to read. */
   --no-tooltip: true;
+  /* Obsidian's Export to PDF: not cut in two by the end of a page. */
+  break-inside: avoid;
 }
 .tourmaline-passage:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .tourmaline-passage-part {

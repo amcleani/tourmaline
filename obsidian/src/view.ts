@@ -136,6 +136,10 @@ export class TourmalineView extends FileView {
   /** Following a link `[[x.pdf#page=5]]` or `[[x.pdf#hl=…]]` opens the file, then passes its subpath here. */
   setEphemeralState(state: unknown) {
     super.setEphemeralState(state);
+    // Obsidian made this the active tab (Ctrl+Tab, a link followed from another
+    // pane): the keys go to the pages, unless something here has them already.
+    const { contentEl } = this;
+    if ((state as { focus?: unknown } | null)?.focus && !contentEl.contains(contentEl.ownerDocument.activeElement)) this.reader?.focus();
     const subpath = (state as { subpath?: unknown } | null)?.subpath;
     const target = parseSubpath(typeof subpath === "string" ? subpath : null);
     if (target.page === undefined && !target.highlight) return;

@@ -252,7 +252,7 @@ describe("HighlightLinks", () => {
       { getViewState: () => ({ type: "tourmaline-pdf", state: { file: "x.pdf" } }), setEphemeralState },
     );
     await links.openPdf(file, "#hl=hl-k3f9x2");
-    expect(setEphemeralState).toHaveBeenCalledWith({ subpath: "#hl=hl-k3f9x2" });
+    expect(setEphemeralState).toHaveBeenCalledWith({ subpath: "#hl=hl-k3f9x2", focus: true });
     await links.openNote({ path: "n.md", line: 7, count: 1 });
     expect(opened[1]).toEqual(["n.md", { active: true, eState: { line: 7 } }]);
   });
