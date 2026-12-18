@@ -59,7 +59,7 @@ export const READER_COMMANDS: readonly ReaderCommand[] = [
   {
     id: "delete-annotation",
     name: "Delete annotation",
-    run: (r) => r.annotations.deleteSelected(),
+    run: (r) => void r.annotations.deleteSelected(),
     when: (r) => r.annotations.state().annotationSelected,
     keys: ["Delete"],
   },
@@ -87,6 +87,24 @@ export const READER_COMMANDS: readonly ReaderCommand[] = [
     },
     keys: ["Escape"],
     hidden: true,
+  },
+  {
+    id: "copy-highlight-link",
+    name: "Copy link to highlight",
+    run: (r) => void r.annotations.copyLink(false),
+    when: (r) => r.annotations.state().oneSelected,
+  },
+  {
+    id: "copy-highlight-embed",
+    name: "Copy embed of highlight",
+    run: (r) => void r.annotations.copyLink(true),
+    when: (r) => r.annotations.state().oneSelected,
+  },
+  {
+    id: "open-linking-note",
+    name: "Open a note linking to this highlight",
+    run: (r) => r.annotations.openLinkingNote(),
+    when: (r) => r.annotations.isLinked(),
   },
   { id: "toggle-annotations", name: "Show or hide annotations", run: (r) => r.toggleSidebar(), tabOnly: true },
   {

@@ -22,6 +22,9 @@
   --radius: var(--radius-s);
 }
 
+/* Obsidian takes the arrow off select boxes, and puts its own only on .dropdown. */
+.tourmaline select.select { appearance: auto; }
+
 .tourmaline-view.view-content {
   padding: 0;
   overflow: hidden;
@@ -109,3 +112,34 @@
   font-size: var(--font-ui-smaller);
   font-variant-numeric: tabular-nums;
 }
+/* Links to highlights: buttons on a highlight's popover, and the notes linking to one in the sidebar. */
+.tourmaline-popover-links { display: inline-flex; margin-left: auto; padding: 0 var(--size-4-1); }
+.tourmaline-linked-notes {
+  margin: var(--size-2-2) 0 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+/* An embed of one highlight: the passage, as wide as the note. */
+.tourmaline-passage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 2em;
+  cursor: pointer;
+  border-radius: var(--radius-s);
+  /* Obsidian makes a tooltip of any aria-label: this one is what is already there to read. */
+  --no-tooltip: true;
+}
+.tourmaline-passage:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.tourmaline-passage-part {
+  position: relative;
+  overflow: hidden;
+  break-inside: avoid;
+  background: #fff;
+  border-radius: var(--radius-s);
+  box-shadow: 0 0 0 1px var(--background-modifier-border);
+}
+.tourmaline-passage-page { position: absolute; inset: 0; }
+.tourmaline-passage-page > canvas { display: block; width: 100%; height: 100%; }
+.tourmaline-passage-problem { margin: 0; align-self: stretch; color: var(--text-muted); font-size: var(--font-ui-small); }

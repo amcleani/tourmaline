@@ -322,7 +322,7 @@ silently dropped).
 | 14b | **Obsidian plugin: annotations**: highlights, categories, area capture, undo, annotations sidebar, stored in the vault | Highlights made in a full view and in an embed survive restarting Obsidian and renaming the PDF, and appear in every open view of that PDF at once ✅ |
 | 14c | **Obsidian plugin: notes and math** | A note with a preamble macro and `[[concept]]` renders as it would in an Obsidian note, the link opens the note, and the editor previews formulas in place ✅ |
 | 14d | **Shared with the desktop app** | A highlight made in Obsidian appears in the desktop app when its window regains focus, and the reverse; deleting one in either app deletes it in both ✅ |
-| 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits |
+| 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits ✅ |
 | 14f | **Highlight links and embeds** | A note embedding `![[x.pdf#hl=…]]` shows just that passage; clicking it opens the PDF there, and the sidebar lists the notes linking to each highlight |
 | 14g | **Obsidian plugin: search and focus mode** | In a two-column paper in Obsidian, F and the arrows step in reading order and H highlights the step; Ctrl+F finds text |
 | 14h | **Obsidian plugin: release** | The plugin installs with BRAT from a GitHub release, and the desktop app's updater still finds desktop releases |
@@ -387,8 +387,8 @@ notes with math, export, and the same annotations as the desktop app.
 - *Viewer*: Tourmaline's view replaces Obsidian's for `.pdf` files and
   `![[x.pdf]]` embeds (two unofficial APIs: the view and embed
   registries). A setting gives them back to Obsidian's viewer. Subpaths:
-  `#page=n` and `#height=` (as Obsidian's), and `#hl=<annotation id>`
-  (14f). Side panels (annotations, outline) appear only in the full view,
+  `#page=n` and `#height=` (as Obsidian's), and `#hl=<block id>` (14f;
+  an annotation's full id works too). Side panels (annotations, outline) appear only in the full view,
   never in an embed. Embeds still show highlights and can make them (the
   selection toolbar and popovers).
 - *Storage*: shared through the vault. There is one JSON file per paper
@@ -492,6 +492,39 @@ notes with math, export, and the same annotations as the desktop app.
     choosing the literature note itself means exporting as usual.
   - Exporting is a tab's (not an embed's). "Export all" stays in the desktop
     app, which first takes in what Obsidian changed in those papers.
+- *Highlight links (14f)*:
+  - A link names a highlight by its block id, `[[x.pdf#hl=hl-k3f9x2]]`:
+    short, never changed, the same in both apps and on every version of the
+    PDF, and the id its exported block (`^hl-k3f9x2`) and the desktop app's
+    links already have. It is unique within a paper, which the link's PDF
+    tells. A highlight's full id, or the six characters alone, work too.
+  - An embed shows the lines the highlight is on, whole, in the width of the
+    note (at most twice the page's size); one part per column and page it
+    runs over. It is a picture with the highlight over it, drawn when it is
+    about to be seen, from a PDF that all embeds of it share and that is
+    closed 20 s after the last is drawn; three PDFs are opened at a time.
+  - Obsidian's Export to PDF prints the passages: it waits for each embed,
+    which then draws at once, at 300 dpi, and for at most 30 s (they all wait
+    at the same time); one that isn't there by then is printed as its words.
+  - Highlights without a place on this version of the PDF are placed all at
+    once, by whichever tab or embed comes first, and saved once.
+  - The whole embed is a link to the place in the PDF, in the tab that has it
+    open, else a new one. (A link in a note opens where Obsidian opens links.)
+  - The notes linking to a highlight are found by its id alone, in links to
+    any copy of the PDF or to the exported block, from Obsidian's metadata
+    cache: once in full when first needed, then a note at a time. Canvases
+    count too (cards of a PDF at a highlight, and links in text cards); the
+    cache doesn't have them, so each is read when first needed and when it
+    changes, and one that can't be read as a canvas has no links.
+  - A link to a highlight whose PDF's annotations can't be read goes to the
+    link's `#page=`, if it has one, and says so.
+  - Copied links have the form Obsidian's settings give them, with the path
+    from the vault's root if those say relative (where it will be pasted
+    isn't known). A name that breaks a link gets an encoded Markdown link;
+    one with `#` can't be linked to in Obsidian at all, and it says so.
+  - Deleting a linked highlight doesn't ask, as it can be undone: a notice
+    afterwards names the notes. Deletions made elsewhere aren't announced;
+    the embed says the highlight is gone.
 - *Not in the plugin*: tabs and split view (Obsidian has both), write-back
   into PDFs, importing the PDF's own annotations, the updater, native menus.
 - *Pop-out windows* (found in 14b): a PDF in an Obsidian pop-out window

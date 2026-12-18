@@ -43,6 +43,7 @@ export class TourmalineEmbed extends Component {
         work,
         checkText: this.plugin.checkText,
         history: this.plugin.history,
+        links: this.plugin.links,
         onError: this.plugin.reportError,
         mode: "embed",
         initial: { anchor: page !== undefined ? { page, fraction: 0 } : null },

@@ -18,6 +18,7 @@ import {
   mergeWork,
   parseWork,
   sameAnnotations,
+  samePlacement,
   sameWork,
   serialiseWork,
   viewOn,
@@ -335,6 +336,9 @@ export class VaultLibrary implements LibraryBackend {
     });
   }
 
+  /** The id a paper has now, if it was stored under another meanwhile (`join`). */
+  currentId = (workId: string): string => this.joined.get(workId) ?? workId;
+
   /**
    * A paper not stored yet may have been stored since under another id: by
    * the desktop app, or another device, that first saw another version of
@@ -609,18 +613,23 @@ export class VaultLibrary implements LibraryBackend {
       byWork.set(workId, [...(byWork.get(workId) ?? []), u]);
     }
     for (const [workId, list] of byWork) {
-      await this.change(workId, (work) => {
+      await this.run(workId, async () => {
+        const work = structuredClone(await this.load(workId));
+        let moved = false;
         for (const u of list) {
           const { placements } = VaultLibrary.find(work, u.annotationId);
           const before = placements[fileId];
-          placements[fileId] = {
-            ...u.placement,
-            placedAt: this.after(before?.placedAt ?? 0),
-            // (The PDF object it is stays the same one wherever it is placed.)
-            ...(!u.placement.pdfRef && before?.pdfRef ? { pdfRef: before.pdfRef } : {}),
-          };
+          // (The PDF object it is stays the same one wherever it is placed.)
+          const placed = { ...u.placement, ...(!u.placement.pdfRef && before?.pdfRef ? { pdfRef: before.pdfRef } : {}) };
+          if (before && samePlacement(before, { ...placed, placedAt: before.placedAt })) continue;
+          placements[fileId] = { ...placed, placedAt: this.after(before?.placedAt ?? 0) };
+          moved = true;
         }
+        // Already there (another view placed them first): writing would only
+        // have every view, and every device the vault syncs to, read it again.
+        if (!moved) return;
         VaultLibrary.recordHashes(work, fileId, hashes);
+        await this.save(work);
       });
     }
   }

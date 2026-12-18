@@ -2,11 +2,16 @@ import { Notice, Plugin, PluginSettingTab, Setting, TFile, type App, type Markdo
 import { AnnotationHistory } from "../../src/annotations/useAnnotations";
 import { setLibraryBackend, setNoteBackend } from "../../src/platform";
 import { ExportStore } from "../../src/store/exportStore";
+import { textSample } from "../../src/annotations/version";
+import { loadPdf } from "../../src/pdf/loader";
 import { sha256Hex } from "../../src/util/hash";
 import { pluginExports, setSharedExports } from "../../src/vault/exportRecords";
 import { TourmalineEmbed } from "./embed";
 import { Exporting } from "./export/exporting";
 import { noteBackend } from "./export/noteBackend";
+import { HighlightEmbed } from "./highlights/embed";
+import { HighlightLinks } from "./highlights/links";
+import { Papers } from "./highlights/papers";
 import { setHostApp } from "./host";
 import { setPreamble } from "./math/engine";
 import { readVaultPreamble } from "./math/vaultPreamble";
@@ -16,6 +21,7 @@ import { Places } from "./places";
 import { setUpPdfJs, tearDownPdfJs } from "./pdfjs";
 import { READER_COMMANDS } from "./commands";
 import type { ReaderPlace } from "./Reader";
+import { parseSubpath } from "./subpath";
 import { takeOverPdf, type EmbedCreator } from "./takeover";
 import { TourmalineView, VIEW_TYPE } from "./view";
 import "../../src/styles/pdfjs-text-layer.css";
@@ -48,6 +54,22 @@ export default class TourmalinePlugin extends Plugin {
   library!: VaultLibrary;
   /** Exporting annotations into the vault's notes. */
   exporting!: Exporting;
+  /** Links between notes and highlights. */
+  links!: HighlightLinks;
+  /** PDFs opened for embeds of their highlights. */
+  readonly papers = new Papers(async (file, ownerDocument) => {
+    const bytes = new Uint8Array(await this.app.vault.readBinary(file));
+    // Before pdf.js takes the bytes over.
+    const work = await this.identify(file, bytes);
+    if (!work) throw new Error("its annotations could not be read");
+    const pdf = await loadPdf(bytes, ownerDocument);
+    try {
+      return { pdf, work: await this.checkText(work, file.path, await textSample(pdf).catch(() => "")) };
+    } catch (err) {
+      void pdf.loadingTask.destroy();
+      throw err;
+    }
+  }, (id) => this.library.currentId(id));
   /** Undo history shared by every view of a paper (its tab and its embeds). */
   readonly history = new AnnotationHistory();
   /** Each PDF's SHA-256 by path, with the size and time it was read at: notes re-render embeds often. */
@@ -72,6 +94,9 @@ export default class TourmalinePlugin extends Plugin {
     this.exporting = new Exporting(this.app, exports, data.exportFiles, () => void this.save());
     setSharedExports(pluginExports(exports));
     setNoteBackend(noteBackend(this.app));
+
+    this.links = new HighlightLinks(this.app, VIEW_TYPE);
+    this.links.watch(this);
 
     this.registerView(VIEW_TYPE, (leaf) => new TourmalineView(leaf, this));
     this.addSettingTab(new TourmalineSettingTab(this.app, this));
@@ -119,6 +144,7 @@ export default class TourmalinePlugin extends Plugin {
   onunload() {
     this.places.flush();
     this.giveBack();
+    this.papers.clear();
     tearDownPdfJs();
     setLibraryBackend(null);
     setNoteBackend(null);
@@ -195,8 +221,12 @@ export default class TourmalinePlugin extends Plugin {
     this.applyViewerSetting(true);
   }
 
-  private embedCreator: EmbedCreator = (context, file: TFile, subpath) =>
-    new TourmalineEmbed(this, context, file, subpath);
+  private embedCreator: EmbedCreator = (context, file: TFile, subpath) => {
+    const { highlight } = parseSubpath(subpath);
+    return highlight
+      ? new HighlightEmbed(this, context, file, subpath!, highlight)
+      : new TourmalineEmbed(this, context, file, subpath);
+  };
 
   /** Takes PDFs over, or gives them back, as the setting says; `now`: also the open ones. */
   private applyViewerSetting(now: boolean) {

@@ -25,6 +25,8 @@ interface Props {
   onEditNote: () => void;
   /** Rendered under the list when the selected entry can't be shown on the page (orphans). */
   inlineEditor?: React.ReactNode;
+  /** More to show under an annotation (the Obsidian plugin: the notes linking to it); nothing focusable, it is in an option. */
+  itemFooter?: (a: Annotation) => React.ReactNode;
   /** What to say when there are no annotations yet (the default names the desktop app's menus). */
   emptyHint?: string;
 }
@@ -57,6 +59,7 @@ export function AnnotationsPanel({
   onChoose,
   onEditNote,
   inlineEditor,
+  itemFooter,
   emptyHint,
 }: Props) {
   const highlightKey = useShortcut("annot.highlight");
@@ -253,6 +256,7 @@ export function AnnotationsPanel({
                 {a.kind === "area" && a.imagePath && <AttachmentImage id={a.id} />}
                 {a.quote && <p className="annotation-quote">{a.quote}</p>}
                 {a.note && <NoteView className="annotation-note" text={a.note} inList />}
+                {itemFooter?.(a)}
               </li>
             );
           })}

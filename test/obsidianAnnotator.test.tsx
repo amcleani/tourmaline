@@ -18,7 +18,7 @@ describe("what an export reads from a PDF in Obsidian", () => {
     const work = await library.identify(FILE, "a.pdf");
     const doc = { getPageLabels, numPages: 3 } as unknown as PDFDocumentProxy;
     const onError = vi.fn();
-    const props = { doc, work, viewer: { current: null }, root: { current: null }, history: new AnnotationHistory(), onError };
+    const props = { doc, work, path: "a.pdf", viewer: { current: null }, root: { current: null }, history: new AnnotationHistory(), onError };
     const { result } = renderHook(() => useAnnotator(props));
     return { result, onError };
   }

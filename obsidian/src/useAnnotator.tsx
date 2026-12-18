@@ -1,3 +1,4 @@
+import { Notice } from "obsidian";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useAnnotations, type AnnotationHistory } from "../../src/annotations/useAnnotations";
@@ -9,6 +10,10 @@ import { AnnotationPopover } from "../../src/ui/AnnotationPopover";
 import { CategoriesDialog } from "../../src/ui/CategoriesDialog";
 import { SelectionToolbar } from "../../src/ui/SelectionToolbar";
 import { keyHint } from "./commands";
+import { LinkedNotes } from "./highlights/LinkedNotes";
+import { noteName, type HighlightLinks } from "./highlights/links";
+import { isNamedBy } from "./highlights/ref";
+import { Icon } from "./Icon";
 import { Layer } from "./Layer";
 import type { ExportSource } from "./useExporter";
 import type { Identity } from "../../src/store/vaultLibrary";
@@ -19,6 +24,8 @@ const NO_CATEGORIES: Category[] = [];
 export interface AnnotatorState {
   hasTextSelection: boolean;
   annotationSelected: boolean;
+  /** One annotation is the active one (its popover shows): links are about it. */
+  oneSelected: boolean;
   canUndo: boolean;
   canRedo: boolean;
   captureMode: boolean;
@@ -37,6 +44,8 @@ export function useAnnotator({
   viewer,
   root,
   history,
+  path,
+  links = null,
   onError,
 }: {
   doc: PDFDocumentProxy | null;
@@ -46,6 +55,9 @@ export function useAnnotator({
   /** The reader's element (its document: a pop-out window has its own). */
   root: RefObject<HTMLElement | null>;
   history: AnnotationHistory;
+  /** The PDF's vault path, and links between it and the vault's notes (null: none are offered). */
+  path: string;
+  links?: HighlightLinks | null;
   onError: (what: string, err: unknown) => void;
 }) {
   const report = useRef(onError);
@@ -200,6 +212,7 @@ export function useAnnotator({
   const state: AnnotatorState = {
     hasTextSelection: selectionEnd !== null,
     annotationSelected: selection.size > 0,
+    oneSelected: selected !== null,
     canUndo: notes.canUndo,
     canRedo: notes.canRedo,
     captureMode,
@@ -207,8 +220,9 @@ export function useAnnotator({
 
   // The actions, for keys, Obsidian's commands and the toolbars; they read
   // the latest state, so they can be called from outside React.
-  const latest = useRef({ state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories });
-  latest.current = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories };
+  const now = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories, selectAnnotation, path, links, pageLabel };
+  const latest = useRef(now);
+  latest.current = now;
   const actions = useMemo(
     () => ({
       state: () => latest.current.state,
@@ -237,9 +251,52 @@ export function useAnnotator({
         viewer.current?.focus();
       },
       /** Every selected annotation, as one step to undo. */
-      deleteSelected: () => {
-        const ids = latest.current.selection;
-        if (ids.size) void latest.current.notes.remove([...ids]);
+      deleteSelected: async () => {
+        const { selection: ids, notes: n, links: l } = latest.current;
+        if (ids.size === 0) return;
+        const chosen = n.annotations.filter((a) => ids.has(a.id));
+        await n.remove([...ids]);
+        if (!l) return;
+        // Said afterwards rather than asked: undo brings it back, and the links work again.
+        const left = new Set(n.current().map((a) => a.id));
+        const linked = await Promise.all(chosen.filter((a) => !left.has(a.id)).map((a) => l.allLinking(a)));
+        const names = new Set(linked.flat().map((note) => noteName(note.path)));
+        if (names.size === 0) return;
+        const some = [...names].slice(0, 3).join(", ") + (names.size > 3 ? ` and ${names.size - 3} more` : "");
+        new Notice(`Notes link to what you deleted: ${some}. Undo (${keyHint("undo")}) brings it back.`);
+      },
+      /** Goes to an annotation a link names, and selects it; false if it isn't there. */
+      show: (ref: string): boolean => {
+        const l = latest.current;
+        const a = l.notes.annotations.find((x) => isNamedBy(x, ref));
+        if (!a) return false;
+        l.selectAnnotation(a);
+        if (a.placement?.status === "orphan") new Notice("This highlight wasn't found in this version of the PDF. Its text is in the annotations sidebar.");
+        return true;
+      },
+      /** Copies a link to the active annotation, or an embed of it. */
+      copyLink: async (embed: boolean) => {
+        const { selected: a, links: l, path: at, pageLabel: label } = latest.current;
+        if (!a || !l) return;
+        const page = a.placement && a.placement.status !== "orphan" ? label(a.placement.page) : null;
+        const text = l.markdown(at, a, page, embed);
+        if (text === null) return;
+        try {
+          // (The reader's own window: another one's clipboard refuses while this one has focus.)
+          await (root.current?.ownerDocument.defaultView ?? window).navigator.clipboard.writeText(text);
+          new Notice(embed ? "Copied an embed of this highlight." : "Copied a link to this highlight.");
+        } catch (err) {
+          reportError("Could not copy the link", err);
+        }
+      },
+      /** Whether notes link to the active annotation. */
+      isLinked: (): boolean => {
+        const { selected: a, links: l } = latest.current;
+        return !!a && !!l && l.linking(a).length > 0;
+      },
+      openLinkingNote: () => {
+        const { selected: a, links: l } = latest.current;
+        if (a) l?.openLinking(a);
       },
       undo: async () => {
         const id = await latest.current.notes.undo();
@@ -267,7 +324,18 @@ export function useAnnotator({
         readCategories.current();
       },
     }),
-    [viewer, reportError],
+    [viewer, root, reportError],
+  );
+
+  const linkButtons = links && (
+    <span className="tourmaline-popover-links">
+      <button type="button" className="clickable-icon" aria-label="Copy link to highlight" onClick={() => void actions.copyLink(false)}>
+        <Icon name="link" />
+      </button>
+      <button type="button" className="clickable-icon" aria-label="Copy embed of highlight" onClick={() => void actions.copyLink(true)}>
+        <Icon name="quote" />
+      </button>
+    </span>
   );
 
   const renderPopover = (a: Annotation, style?: React.CSSProperties) => (
@@ -284,7 +352,8 @@ export function useAnnotator({
         void notes.edit(a, { categoryId });
       }}
       onNote={(note) => notes.edit(a, { note })}
-      onDelete={actions.deleteSelected}
+      moreActions={linkButtons}
+      onDelete={() => void actions.deleteSelected()}
       onClose={() => {
         setSelectedId(null);
         viewer.current?.focus();
@@ -346,6 +415,7 @@ export function useAnnotator({
       selectAnnotation(notes.annotations.find((a) => a.id === active) ?? null);
     },
     onEditNote: actions.editNote,
+    itemFooter: links ? (a: Annotation) => <LinkedNotes links={links} annotation={a} /> : undefined,
     inlineEditor:
       selected && (!selected.placement || selected.placement.status === "orphan") ? renderPopover(selected) : undefined,
     emptyHint: `No annotations yet. Select text and press ${keyHint("highlight")} (or a category's key, or choose a colour), or capture an area with ${keyHint("capture-area")}.`,
@@ -361,9 +431,12 @@ export function useAnnotator({
     </Layer>
   ) : null;
 
+  /** Every annotation is known, and where it is in this version of the PDF. */
+  const settled = notes.loaded && !notes.reanchoring;
+
   const exportSource: ExportSource = {
     annotations: notes.annotations,
-    ready: notes.loaded && !notes.reanchoring && loadedCategories !== null && labels !== undefined,
+    ready: settled && loadedCategories !== null && labels !== undefined,
     problem: loadedCategories === null ? categoriesProblem : null,
     retry: () => readCategories.current(),
     flush: async () => {
@@ -375,7 +448,7 @@ export function useAnnotator({
     selection,
   };
 
-  return { state, actions, viewerProps, panelProps, dialogs, exportSource };
+  return { state, settled, failed: notes.failed, actions, viewerProps, panelProps, dialogs, exportSource };
 }
 
 export type AnnotatorActions = ReturnType<typeof useAnnotator>["actions"];

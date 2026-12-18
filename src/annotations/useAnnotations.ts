@@ -14,6 +14,7 @@ import {
   updateAnnotation,
 } from "../platform";
 import type { PdfRect } from "../pdf/search";
+import { PdfClosedError, whileOpen } from "../pdf/outline";
 import { getPageHash, getPageText } from "../pdf/textCache";
 import { reanchor } from "./anchor";
 import { renderRegion } from "./capture";
@@ -86,10 +87,41 @@ async function hashesFor(pdf: PDFDocumentProxy, pages: Iterable<number>): Promis
   return Promise.all([...new Set(pages)].map(async (page) => ({ page, hash: await getPageHash(pdf, page) })));
 }
 
-/** Places annotations that have no placement on this file yet (made on another version). */
-async function placeOnFile(pdf: PDFDocumentProxy, fileId: string, unplaced: Annotation[]): Promise<Map<string, Annotation["placement"]>> {
+type Placements = Map<string, Annotation["placement"]>;
+
+/** Files annotations are being placed on now: what was placed, by annotation, and the last call to wait for. */
+const placing = new Map<string, { placed: Placements; last: Promise<unknown>; calls: number }>();
+
+/**
+ * Places annotations that have no placement on this file yet (made on
+ * another version). Every view of a paper (the Obsidian plugin's tab and
+ * embeds) finds the same ones unplaced at about the same time: the calls for
+ * a file take turns, and each places only what the ones before it didn't. A
+ * view closed half-way leaves the work to the next, which has its own PDF.
+ */
+export async function placeOnFile(pdf: PDFDocumentProxy, fileId: string, unplaced: Annotation[]): Promise<Placements> {
+  const now = placing.get(fileId) ?? { placed: new Map(), last: Promise.resolve(), calls: 0 };
+  placing.set(fileId, now);
+  now.calls++;
+  const turn = now.last.then(async () => {
+    const left = unplaced.filter((a) => !now.placed.has(a.id));
+    if (left.length === 0) return;
+    for (const [id, placement] of await whileOpen(pdf, findPlaces(pdf, fileId, left))) now.placed.set(id, placement);
+  });
+  now.last = turn.catch(() => undefined);
+  try {
+    await turn;
+    return new Map(unplaced.map((a) => [a.id, now.placed.get(a.id) ?? null]));
+  } finally {
+    if (--now.calls === 0) placing.delete(fileId);
+  }
+}
+
+async function findPlaces(pdf: PDFDocumentProxy, fileId: string, unplaced: Annotation[]): Promise<Placements> {
   const load = async (page: number) => {
     const [{ text, content }, hash] = await Promise.all([getPageText(pdf, page), getPageHash(pdf, page)]);
+    // A closed PDF's pages come without their text: nothing would be found on them.
+    if (pdf.loadingTask?.destroyed) throw new PdfClosedError();
     return { text, items: content.items, hash };
   };
   const updates: PlacementUpdate[] = [];
@@ -140,6 +172,8 @@ export function useAnnotations(
   const [reanchoring, setReanchoring] = useState(false);
   /** `workId:fileId` whose list has been loaded. */
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  /** `workId:fileId` whose list couldn't be loaded. */
+  const [failedFor, setFailedFor] = useState<string | null>(null);
   const docRef = useRef(doc);
   docRef.current = doc;
   const report = useRef(onError);
@@ -203,12 +237,14 @@ export function useAnnotations(
         const list = await withRepairedNotes(await listAnnotations(workId, fileId));
         if (!cancelled) showStored(list);
       });
+    let listed = false;
     (async () => {
       await load();
       // What the vault has newer comes before anything is made of the list
       // (imports from the PDF, placements on this version).
       if (!cancelled && (await syncOpening(workId))) await load();
       if (cancelled) return;
+      listed = true;
       setLoadedFor(`${workId}:${fileId}`);
       const unplaced = listRef.current.filter((a) => !a.placement);
       if (unplaced.length === 0) return;
@@ -217,7 +253,11 @@ export function useAnnotations(
       if (cancelled) return;
       show(listRef.current.map((a) => (placements.has(a.id) ? { ...a, placement: placements.get(a.id)!, fallback: null } : a)));
     })()
-      .catch((err) => !cancelled && report.current("Could not load the annotations", err))
+      .catch((err) => {
+        if (cancelled) return;
+        if (!listed) setFailedFor(`${workId}:${fileId}`);
+        report.current("Could not load the annotations", err);
+      })
       .finally(() => !cancelled && setReanchoring(false));
     return () => {
       cancelled = true;
@@ -505,6 +545,8 @@ export function useAnnotations(
     current: useCallback(() => listRef.current, []),
     /** The open document's annotations have been loaded. */
     loaded: !!workId && loadedFor === `${workId}:${fileId}`,
+    /** They couldn't be. */
+    failed: !!workId && failedFor === `${workId}:${fileId}`,
     highlight,
     captureArea,
     importFound,

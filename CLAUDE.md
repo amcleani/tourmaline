@@ -424,7 +424,7 @@ to `TourmalineView` (`view.ts`, a `FileView`) and PDF embeds to
 Tourmaline"; open tabs and reading-view embeds switch at once). Both render
 `Reader.tsx` (PdfViewer plus a toolbar in the full view, a page count and
 an Open button in an embed; an embed never takes focus, `autoFocus`).
-Subpaths `#page=`/`#height=` (`subpath.ts`) come as the embed's subpath or the
+Subpaths `#page=`/`#height=`/`#hl=` (`subpath.ts`) come as the embed's subpath or the
 view's ephemeral state. Actions are one table, `commands.ts`: each
 becomes an Obsidian command (palette, the user's hotkeys) and the view's
 own `Scope` takes their `keys` (Ctrl+=/-/0 zoom the PDF, not Obsidian);
@@ -486,6 +486,31 @@ globals; a PDF drawn in another document gets `disableFontFace` (loadPdf's
 `ownerDocument`) and the "print" render intent (no animation frames of a
 covered main window); `instanceof Element` fails across windows. A tab
 moved to another window loads its file again (`onWindowMigrated`, view.ts).
+Highlight links (14f, `obsidian/src/highlights/`): `#hl=` names a
+highlight by block id (`ref.ts`; the full id is understood too).
+`parseSubpath` reads it, and main.ts's embed creator gives such an embed to
+`HighlightEmbed` (not a `Reader`): `passage.ts` reads the annotation and
+finds its parts (`crop.ts`, pure: whole lines, one crop per column and
+page), opening the PDF only when its place isn't known, through `Papers`
+(PDFs shared by all embeds, closed after a while); `PassageView.tsx` draws
+them (`drawRegion` in `src/annotations/capture.ts`) with the marks over
+them, lazily, and is one `role="link"`. In Obsidian's Export to PDF (the
+embed is in a `.print` element) `HighlightEmbed.loadFile` returns a promise,
+which Obsidian waits for: drawn at once, at most `PRINT_WAIT_MS`. Highlights
+not placed on this version yet are placed by `placeOnFile`
+(`useAnnotations.ts`), whose calls for one file take turns and share what
+they place: every save makes all views of the paper list again, so never
+place and save from a view on its own. `savePlacements` writes nothing that
+is already so. Links to a tab go through
+`ReaderHandle.goTo`, which waits for the pages and the annotations (or until
+it is known that there won't be any).
+`HighlightLinks` (`links.ts`) writes links (`linkText.ts` mends what
+`generateMarkdownLink` doesn't escape), opens PDFs and notes, and keeps the
+`LinkIndex` of which notes link to which highlights (from `metadataCache`,
+one note at a time; canvases, which it doesn't have, through
+`canvasLinks.ts`, read after the notes: `allLinking` waits for them); the sidebar shows them through `AnnotationsPanel`'s
+`itemFooter`, for the mouse only since it is in a listbox option (the
+command Open a note linking to this highlight is the keyboard's).
 Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
 plugin built into its `.obsidian/plugins/tourmaline/`), never in the
 Academia vault; Obsidian's DevTools console refuses pasted code, so debug

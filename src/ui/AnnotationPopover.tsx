@@ -15,6 +15,8 @@ interface Props {
   onNote: (note: string) => Promise<void> | void;
   onDelete: () => void;
   onClose: () => void;
+  /** More buttons, before Delete (the Obsidian plugin's Copy link). */
+  moreActions?: React.ReactNode;
   /** Lets the app save the draft before the window closes; returns an unregister function. */
   registerFlush?: (flush: () => Promise<void> | void) => () => void;
 }
@@ -37,6 +39,7 @@ export function AnnotationPopover({
   onNote,
   onDelete,
   onClose,
+  moreActions,
   registerFlush,
 }: Props) {
   const [draft, setDraft] = useState(annotation.note);
@@ -141,6 +144,7 @@ export function AnnotationPopover({
       </div>
       <div className="popover-actions">
         <span className="muted small">{formatShortcut("Mod+Enter")} to finish</span>
+        {moreActions}
         <button type="button" className="button danger" onClick={onDelete} title="Delete (Delete)">
           <Icon name="delete" size={16} /> Delete
         </button>

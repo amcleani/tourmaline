@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { FileView, Scope, type TFile, type WorkspaceLeaf } from "obsidian";
 import { READER_COMMANDS } from "./commands";
 import { Reader, type ReaderHandle } from "./Reader";
-import { parseSubpath } from "./subpath";
+import { parseSubpath, type Subpath } from "./subpath";
 import type { Identity } from "../../src/store/vaultLibrary";
 import type TourmalinePlugin from "./main";
 
@@ -16,8 +16,8 @@ export class TourmalineView extends FileView {
   private shown: { bytes: Uint8Array; work: Identity | null; key: number } | null = null;
   private loads = 0;
   reader: ReaderHandle | null = null;
-  /** A page asked for (by a link) before the reader was there to take it. */
-  private pendingPage: number | null = null;
+  /** Where a link led before the reader was there to take it. */
+  private pending: Subpath | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -96,6 +96,7 @@ export class TourmalineView extends FileView {
         onSidebarOpen: (open: boolean) => void this.plugin.setSidebarOpen(open),
         tabScope: this.scope,
         exporting: this.plugin.exporting,
+        links: this.plugin.links,
         onError: this.plugin.reportError,
         initial: this.plugin.places.get(file.path),
         onPlace: (place) => {
@@ -103,9 +104,9 @@ export class TourmalineView extends FileView {
         },
         handleRef: (handle: ReaderHandle | null) => {
           this.reader = handle;
-          if (handle && this.pendingPage !== null) {
-            handle.goToPage(this.pendingPage);
-            this.pendingPage = null;
+          if (handle && this.pending) {
+            handle.goTo(this.pending);
+            this.pending = null;
           }
         },
       }),
@@ -114,7 +115,7 @@ export class TourmalineView extends FileView {
 
   async onUnloadFile() {
     this.reader = null;
-    this.pendingPage = null;
+    this.pending = null;
     this.shown = null;
     this.root?.unmount();
     this.root = null;
@@ -128,13 +129,13 @@ export class TourmalineView extends FileView {
     this.root = null;
   }
 
-  /** Following a link `[[x.pdf#page=5]]` opens the file, then passes its subpath here. */
+  /** Following a link `[[x.pdf#page=5]]` or `[[x.pdf#hl=…]]` opens the file, then passes its subpath here. */
   setEphemeralState(state: unknown) {
     super.setEphemeralState(state);
     const subpath = (state as { subpath?: unknown } | null)?.subpath;
-    const { page } = parseSubpath(typeof subpath === "string" ? subpath : null);
-    if (page === undefined) return;
-    if (this.reader) this.reader.goToPage(page);
-    else this.pendingPage = page;
+    const target = parseSubpath(typeof subpath === "string" ? subpath : null);
+    if (target.page === undefined && !target.highlight) return;
+    if (this.reader) this.reader.goTo(target);
+    else this.pending = target;
   }
 }

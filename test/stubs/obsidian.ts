@@ -9,6 +9,22 @@ export class TFile {
   ) {}
 }
 export class TextFileView {}
+export class Component {
+  private undo: (() => void)[] = [];
+  register(undo: () => void) {
+    this.undo.push(undo);
+  }
+  registerEvent() {}
+  onload() {}
+  onunload() {}
+  load() {
+    this.onload();
+  }
+  unload() {
+    for (const f of this.undo.splice(0)) f();
+    this.onunload();
+  }
+}
 export class Scope {}
 export class FileSystemAdapter {
   constructor(private base = "C:/vault") {}
@@ -24,4 +40,5 @@ export class Notice {
   }
 }
 export class SuggestModal {}
+export const setIcon = () => {};
 export const prepareFuzzySearch = () => () => null;

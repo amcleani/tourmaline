@@ -9,7 +9,9 @@ import { ZOOM_STEPS, nextZoom, type Anchor } from "../../src/pdf/layout";
 import { onLibraryChange } from "../../src/platform";
 import { AnnotationsPanel } from "../../src/ui/AnnotationsPanel";
 import { READER_COMMANDS, keyHint, type ReaderCommand } from "./commands";
-import type { Scope } from "obsidian";
+import { Notice, type Scope } from "obsidian";
+import type { HighlightLinks } from "./highlights/links";
+import type { Subpath } from "./subpath";
 import { SourcePathContext, TabScopeContext } from "./host";
 import { Icon } from "./Icon";
 import type { Identity } from "../../src/store/vaultLibrary";
@@ -24,8 +26,8 @@ export interface ReaderPlace {
 }
 
 export interface ReaderHandle {
-  /** 0-based; waits for the document if it isn't shown yet. */
-  goToPage(page: number): void;
+  /** A page (0-based) or a highlight, or the page if there is no such highlight; waits for the document if it isn't shown yet. */
+  goTo(target: Subpath): void;
   zoomIn(): void;
   zoomOut(): void;
   zoomReset(): void;
@@ -70,6 +72,8 @@ interface Props {
   tabScope?: Scope | null;
   /** A tab: what exporting to the vault's notes needs. */
   exporting?: Exporting | null;
+  /** Links between the highlights and the vault's notes. */
+  links?: HighlightLinks | null;
   onError: (what: string, err: unknown) => void;
 }
 
@@ -111,6 +115,7 @@ export function Reader({
   onSidebarOpen,
   tabScope = null,
   exporting = null,
+  links = null,
   onError,
 }: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -153,10 +158,13 @@ export function Reader({
   // Annotations wait for the text check of a file that joined its paper by
   // path (another paper saved under the same name mustn't inherit them).
   const [confirmed, setConfirmed] = useState<Identity | null>(work && !work.unconfirmed ? work : null);
+  /** Which paper it is can't be told, so there are no annotations. */
+  const [unidentified, setUnidentified] = useState(!work);
   const check = useRef({ checkText, onError, path });
   check.current = { checkText, onError, path };
   useEffect(() => {
     setConfirmed(work && !work.unconfirmed ? work : null);
+    setUnidentified(!work);
     if (!doc || !work) return;
     let cancelled = false;
     const { checkText: run, onError: report, path: at } = check.current;
@@ -172,7 +180,8 @@ export function Reader({
         (err) => {
           if (cancelled) return;
           report("Could not check which paper this PDF is", err);
-          if (!work.unconfirmed) setConfirmed(work);
+          if (work.unconfirmed) setUnidentified(true);
+          else setConfirmed(work);
         },
       );
     return () => {
@@ -187,7 +196,7 @@ export function Reader({
       }),
     [],
   );
-  const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, onError });
+  const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, path, links, onError });
   const exporter = useExporter({ exporting, doc, work: confirmed, path, source: annotator.exportSource, root, onError });
   const sidebar = useRef({ open: sidebarOpen, set: onSidebarOpen });
   sidebar.current = { open: sidebarOpen, set: onSidebarOpen };
@@ -210,11 +219,36 @@ export function Reader({
     place.current?.({ anchor: v.anchor, zoom: zoomNow.current });
   }, []);
 
+  const goToPage = useCallback((page: number) => {
+    if (ready.current && viewer.current) viewer.current.goToPage(page);
+    else pending.current = page;
+  }, []);
+  /** A link to a highlight being followed: it waits for the pages and the annotations. */
+  const [goal, setGoal] = useState<Subpath | null>(null);
+  const { settled, actions: annotatorActions } = annotator;
+  /** There won't be any annotations. */
+  const unavailable = unidentified || annotator.failed;
+  const shown = view !== null;
+  useEffect(() => {
+    if (!goal?.highlight || !shown || !(settled || unavailable)) return;
+    setGoal(null);
+    if (annotatorActions.show(goal.highlight)) return;
+    if (goal.page !== undefined) goToPage(goal.page);
+    new Notice(
+      settled
+        ? `The highlight this link leads to isn't in ${name}; it may have been deleted.`
+        : `The highlight this link leads to can't be shown: the annotations of ${name} could not be read.`,
+    );
+  }, [goal, shown, settled, unavailable, annotatorActions, goToPage, name]);
+
   const handle = useMemo<ReaderHandle>(
     () => ({
-      goToPage(page: number) {
-        if (ready.current && viewer.current) viewer.current.goToPage(page);
-        else pending.current = page;
+      goTo(target: Subpath) {
+        if (target.highlight) setGoal(target);
+        else {
+          setGoal(null);
+          if (target.page !== undefined) goToPage(target.page);
+        }
       },
       zoomIn: () => setZoom((z) => ({ mode: "custom", zoom: nextZoom(z, 1) })),
       zoomOut: () => setZoom((z) => ({ mode: "custom", zoom: nextZoom(z, -1) })),
@@ -227,7 +261,7 @@ export function Reader({
       annotations: annotator.actions,
       exports: exporter.actions,
     }),
-    [setZoom, annotator.actions, exporter.actions],
+    [setZoom, goToPage, annotator.actions, exporter.actions],
   );
   useImperativeHandle(handleRef, () => handle, [handle]);
 
