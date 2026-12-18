@@ -4,6 +4,8 @@ import { setLibraryBackend } from "../../src/platform";
 import { sha256Hex } from "../../src/util/hash";
 import { TourmalineEmbed } from "./embed";
 import { setHostApp } from "./host";
+import { setPreamble } from "./math/engine";
+import { readVaultPreamble } from "./math/vaultPreamble";
 import { adapterFs } from "./store/fs";
 import { VaultLibrary, type Identity } from "./store/vaultLibrary";
 import { Places } from "./places";
@@ -77,8 +79,12 @@ export default class TourmalinePlugin extends Plugin {
         this.hashes.delete(file.path);
       }),
     );
-    // Another program or device may have changed the store meanwhile.
-    this.registerDomEvent(window, "focus", () => void this.library.refresh());
+    // Another program or device may have changed the store, or the preamble, meanwhile.
+    this.registerDomEvent(window, "focus", () => {
+      void this.library.refresh();
+      void this.readPreamble();
+    });
+    void this.readPreamble();
 
     // Before the workspace is restored, so embeds in the first notes shown are ours too.
     this.applyViewerSetting(false);
@@ -91,6 +97,20 @@ export default class TourmalinePlugin extends Plugin {
     tearDownPdfJs();
     setLibraryBackend(null);
     setHostApp(null);
+  }
+
+  /** The vault's math preamble, for `\` autocomplete in notes (read only). */
+  private async readPreamble() {
+    const adapter = this.app.vault.adapter;
+    const read = async (path: string, maxBytes = Infinity) => {
+      const stat = await adapter.stat(path);
+      return stat?.type === "file" && stat.size <= maxBytes ? adapter.read(path) : null;
+    };
+    try {
+      setPreamble(await readVaultPreamble(read, this.app.vault.configDir));
+    } catch (err) {
+      console.warn("Tourmaline: could not read the math preamble", err);
+    }
   }
 
   /** Shows a failure as a notice (and in the console). */

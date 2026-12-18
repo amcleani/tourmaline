@@ -7,6 +7,9 @@ import { Places } from "../obsidian/src/places";
 import { dataUrlBytes } from "../obsidian/src/dataUrl";
 import { READER_COMMANDS } from "../obsidian/src/commands";
 import { normaliseShortcut } from "../src/commands/shortcuts";
+import { readVaultPreamble } from "../obsidian/src/math/vaultPreamble";
+import { noteKey } from "../obsidian/src/notes/noteKeys";
+import { unresolvedNotes } from "../obsidian/src/notes/unresolved";
 
 describe("parseSubpath", () => {
   it("reads Obsidian's page and height", () => {
@@ -184,5 +187,97 @@ describe("READER_COMMANDS", () => {
     expect(new Set(keys).size).toBe(keys.length);
     // 1-9 belong to the categories.
     expect(keys.filter((k) => /^[1-9]$/.test(k))).toEqual([]);
+  });
+});
+
+describe("readVaultPreamble", () => {
+  const vault = (files: Record<string, string>) => async (path: string) => files[path] ?? null;
+
+  it("reads what the enabled math plugins load, as the desktop app does", async () => {
+    const read = vault({
+      ".obsidian/community-plugins.json": JSON.stringify(["latest-mathjax", "obsidian-latex"]),
+      ".obsidian/plugins/latest-mathjax/data.json": JSON.stringify({ preamble: "\\newcommand{\\a}{A}", preambleFile: "tex/more.sty" }),
+      ".obsidian/plugins/obsidian-latex/data.json": JSON.stringify({ preamblePath: "" }),
+      "tex/more.sty": "\\newcommand{\\b}{B}",
+      "preamble.sty": "\\newcommand{\\c}{C}",
+    });
+    expect(await readVaultPreamble(read, ".obsidian")).toBe("\\newcommand{\\a}{A}\n\\newcommand{\\b}{B}\n\\newcommand{\\c}{C}\n");
+  });
+
+  it("ignores plugins that are off, and missing files", async () => {
+    const read = vault({
+      ".obsidian/community-plugins.json": JSON.stringify(["obsidian-latex"]),
+      ".obsidian/plugins/latest-mathjax/data.json": JSON.stringify({ preamble: "\\x" }),
+    });
+    expect(await readVaultPreamble(read, ".obsidian")).toBe("");
+  });
+
+  it("reads nothing outside the vault, and asks for no oversized file", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const asked: [string, number | undefined][] = [];
+    const settings = (file: string): Record<string, string> => ({
+      ".obsidian/community-plugins.json": JSON.stringify(["latest-mathjax"]),
+      ".obsidian/plugins/latest-mathjax/data.json": JSON.stringify({ preambleFile: file }),
+    });
+    const readWith = (file: string) =>
+      readVaultPreamble(async (path, maxBytes) => {
+        if (!path.startsWith(".obsidian/")) asked.push([path, maxBytes]);
+        return settings(file)[path] ?? "\\x";
+      }, ".obsidian");
+    for (const outside of ["../private.sty", "tex/../../private.sty", "..\\private.sty", "C:\\private.sty"]) {
+      expect(await readWith(outside)).toBe("");
+    }
+    expect(asked).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(await readWith("tex/../my.sty")).toBe("\\x\n");
+    expect(asked).toEqual([["my.sty", 1024 * 1024]]);
+    warn.mockRestore();
+  });
+});
+
+describe("noteKey", () => {
+  const key = (k: string, mods: Partial<Record<"ctrlKey" | "shiftKey" | "altKey" | "metaKey", boolean>> = {}) => ({
+    key: k,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ...mods,
+  });
+  const ctrl = { ctrlKey: true };
+
+  it("finishes the note on Ctrl+Enter, in a tab and in an embed", () => {
+    for (const inEmbed of [true, false]) {
+      const submit = vi.fn();
+      expect(noteKey(key("Enter", ctrl), inEmbed, submit)).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("keeps Obsidian's editing hotkeys from the note around an embed", () => {
+    for (const k of ["d", "b", "i", "k", "e", "z"]) expect(noteKey(key(k, ctrl), true, vi.fn())).toBe(true);
+    expect(noteKey(key("a"), true, vi.fn())).toBe(true);
+    expect(noteKey(key("Enter", { altKey: true }), true, vi.fn())).toBe(true);
+  });
+
+  it("still lets the palette, tabs and zoom through", () => {
+    for (const k of ["p", "o", "w", "-", "=", "3", "Tab"]) expect(noteKey(key(k, ctrl), true, vi.fn())).toBeUndefined();
+    // A PDF tab's own scope gets everything else.
+    expect(noteKey(key("d", ctrl), false, vi.fn())).toBeUndefined();
+  });
+});
+
+describe("unresolvedNotes", () => {
+  it("leaves out attachments and counts a name once, as the desktop app does", () => {
+    const links = {
+      "a.md": { Concept: 2, "figure1.png": 9, "Dr. Smith": 1, "paper.pdf": 1 },
+      "notes/b.md": { concept: 1, "../Other": 1, "./Near.md": 1, "../../out": 5, Known: 3 },
+    };
+    expect(unresolvedNotes(links, ["sub/Known.md"])).toEqual([
+      { name: "Concept", count: 3 },
+      { name: "Dr. Smith", count: 1 },
+      { name: "Other", count: 1 },
+      { name: "notes/Near", count: 1 },
+    ]);
   });
 });

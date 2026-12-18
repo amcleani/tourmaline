@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { scopeCss } from "./scopeCss.ts";
 
@@ -11,11 +11,65 @@ import { scopeCss } from "./scopeCss.ts";
  * .obsidian/plugins/tourmaline/) with manifest.json beside them.
  */
 const outDir = process.env.TOURMALINE_PLUGIN_DIR ?? resolve(import.meta.dirname, "dist");
+const root = resolve(import.meta.dirname, "..");
+
+/**
+ * The plugin's own versions of shared modules (same exports), by the file
+ * they replace: notes rendered by Obsidian, its note editor (the shared one
+ * inside), and formulas drawn by Obsidian's MathJax. A replacement may
+ * import the module it replaces. Paths are in Vite's form (forward
+ * slashes): another spelling of the same file would be a second copy of
+ * the module, with its own state.
+ */
+const SWAPS = new Map(
+  [
+    ["src/notes/NoteView.tsx", "obsidian/src/notes/NoteView.tsx"],
+    ["src/notes/NoteEditor.tsx", "obsidian/src/notes/NoteEditor.tsx"],
+    ["src/math/engine.ts", "obsidian/src/math/engine.ts"],
+  ].map(([from, to]) => [normalizePath(resolve(root, from)), normalizePath(resolve(root, to))]),
+);
+const norm = (path: string) => normalizePath(resolve(path.split("?")[0]));
+
+function swapModules(): Plugin {
+  return {
+    name: "tourmaline-swap-modules",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      const to = resolved && SWAPS.get(norm(resolved.id));
+      if (!to || norm(importer) === to) return null;
+      return to;
+    },
+  };
+}
+
+/**
+ * Obsidian provides these to plugins (one copy shared with its editor);
+ * everything else is bundled, @codemirror/lang-markdown and @lezer/markdown
+ * included.
+ */
+const PROVIDED = [
+  "obsidian",
+  "electron",
+  "@codemirror/autocomplete",
+  "@codemirror/collab",
+  "@codemirror/commands",
+  "@codemirror/language",
+  "@codemirror/lint",
+  "@codemirror/search",
+  "@codemirror/state",
+  "@codemirror/view",
+  "@lezer/common",
+  "@lezer/highlight",
+  "@lezer/lr",
+];
 
 export default defineConfig(({ mode }) => ({
   publicDir: false,
   plugins: [
     react(),
+    swapModules(),
     {
       name: "tourmaline-manifest",
       generateBundle() {
@@ -24,14 +78,6 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   define: { "process.env.NODE_ENV": JSON.stringify(mode === "development" ? "development" : "production") },
-  resolve: {
-    // The plugin's own versions of shared modules (same exports): notes
-    // rendered by Obsidian, and its own note editor.
-    alias: [
-      { find: /^\.\.\/notes\/NoteView$/, replacement: resolve(import.meta.dirname, "src/notes/NoteView.tsx") },
-      { find: /^\.\.\/notes\/NoteEditor$/, replacement: resolve(import.meta.dirname, "src/notes/NoteEditor.tsx") },
-    ],
-  },
   css: {
     postcss: { plugins: [scopeCss(".tourmaline", (file) => file.includes("/src/styles/"))] },
   },
@@ -49,8 +95,7 @@ export default defineConfig(({ mode }) => ({
       cssFileName: "styles",
     },
     rollupOptions: {
-      // Provided by Obsidian at run time.
-      external: ["obsidian", "electron", /^@codemirror\//, /^@lezer\//],
+      external: PROVIDED,
       // One file: Obsidian installs only main.js (the desktop-only imports of src/platform stay inside, never run).
       output: { exports: "default", codeSplitting: false },
     },

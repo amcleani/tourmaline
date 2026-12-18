@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { App } from "obsidian";
+import type { App, Scope } from "obsidian";
 
 // What shared components need from Obsidian (the plugin's NoteView and
 // NoteEditor, which stand in for the desktop app's).
@@ -18,3 +18,6 @@ export function hostApp(): App {
 
 /** The vault path of the PDF a view shows: links in its notes resolve from there. */
 export const SourcePathContext = createContext("");
+
+/** The PDF tab's key scope (its zoom keys); null in an embed, which is part of a note. */
+export const TabScopeContext = createContext<Scope | null>(null);

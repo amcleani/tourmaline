@@ -394,8 +394,13 @@ frontend code, built by `obsidian/vite.config.ts` (`npm run build:obsidian`;
 there, `-- --mode development` unminified with a source map) into one
 CommonJS `main.js` with React, pdf.js and pdf.js's worker (a `?raw` string run
 from a blob URL, `obsidian/src/pdfjs.ts`), plus `styles.css` and
-`manifest.json`. `obsidian`, `electron`, `@codemirror/*` and `@lezer/*` are
-external (Obsidian provides them). CMaps, standard fonts and ICC profiles are
+`manifest.json`. Only what Obsidian provides to plugins is external
+(`PROVIDED` in the config: `obsidian`, `electron`, the `@codemirror` and
+`@lezer` packages its editor shares); `@codemirror/lang-markdown` and
+`@lezer/markdown` are bundled. `swapModules` in the config puts the
+plugin's own version of a shared module in its place, by resolved path in
+Vite's form (another spelling would make a second copy, with its own
+state): `NoteView`, `NoteEditor` and `src/math/engine.ts`. CMaps, standard fonts and ICC profiles are
 Obsidian's own (`app://obsidian.md/lib/pdfjs/`); the wasm decoders (JBIG2,
 OpenJPEG, qcms) must match the worker, so pdf.js 6's are inlined as data
 URLs and served by the loader's `BinaryDataFactory` (`configurePdfJs` in
@@ -445,9 +450,23 @@ tab and embeds of one paper agree at once, and they share one undo
 history (`AnnotationHistory`). `useAnnotator.tsx` is App's annotation
 wiring for one reader (marks, selection toolbar, popover, area capture,
 categories dialog in a portal); the sidebar (`AnnotationsPanel`) is in
-the tab only. `NoteView`/`NoteEditor` are swapped by a build alias for
-the plugin's (`obsidian/src/notes/`): notes rendered by Obsidian's
-`MarkdownRenderer`, and a plain text field until 14c. PdfViewer does
+the tab only. Notes (14c): `obsidian/src/notes/NoteView.tsx` renders with
+Obsidian's `MarkdownRenderer` (internal links open with `openLinkText`);
+`obsidian/src/notes/NoteEditor.tsx` wraps the shared CodeMirror editor,
+giving `[[` the vault from Obsidian's metadata cache (`vaultIndex.ts`,
+rebuilt on focus; names not created yet by the desktop's rules,
+`unresolved.ts`) and pushing a Scope (`noteKeys.ts`) that takes Mod+Enter:
+in an embed it passes only app keys on (palette, tabs, zoom), since
+Obsidian's editor commands act on the note around it whatever has focus;
+in a tab it passes the rest to the tab's Scope (`TabScopeContext`). The
+plugin's
+`math/engine.ts` draws formulas with Obsidian's `renderMath` (so the
+vault's math plugins, e.g. obsidian-latex's preamble, apply) and lists TeX
+names from Obsidian's MathJax for `\` completion, with the preamble text
+read as the desktop app does (`math/vaultPreamble.ts`, at start and on
+window focus). Obsidian's CSS hides completion details (overridden in
+`styles.css`), and its panes contain fixed tooltips, so the shared editor
+gives CodeMirror the visible box as `tooltipSpace`. PdfViewer does
 nothing while it has no size (an inactive tab, or a Live Preview embed,
 which Obsidian builds hidden): its viewport keeps the last real size, and
 it restores, relayouts and reports only once shown. Pop-out windows: the

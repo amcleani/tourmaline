@@ -8,7 +8,8 @@ import { PdfViewer, type ViewState, type ViewerHandle, type ZoomSpec } from "../
 import { ZOOM_STEPS, nextZoom, type Anchor } from "../../src/pdf/layout";
 import { AnnotationsPanel } from "../../src/ui/AnnotationsPanel";
 import { READER_COMMANDS, keyHint, type ReaderCommand } from "./commands";
-import { SourcePathContext } from "./host";
+import type { Scope } from "obsidian";
+import { SourcePathContext, TabScopeContext } from "./host";
 import { Icon } from "./Icon";
 import type { Identity } from "./store/vaultLibrary";
 import { useAnnotator, type AnnotatorActions } from "./useAnnotator";
@@ -60,6 +61,8 @@ interface Props {
   /** A tab: whether the annotations sidebar is open (one setting for every tab). */
   sidebarOpen?: boolean;
   onSidebarOpen?: (open: boolean) => void;
+  /** A tab: its key scope, which a note being written passes keys on to. */
+  tabScope?: Scope | null;
   onError: (what: string, err: unknown) => void;
 }
 
@@ -99,6 +102,7 @@ export function Reader({
   handleRef,
   sidebarOpen = false,
   onSidebarOpen,
+  tabScope = null,
   onError,
 }: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -260,6 +264,7 @@ export function Reader({
 
   return (
     <SourcePathContext.Provider value={path}>
+    <TabScopeContext.Provider value={tabScope}>
     <div ref={root} className={`tourmaline-reader tourmaline-${mode}-reader`} onKeyDown={onKeyDown}>
       {mode === "full" ? (
         <Toolbar
@@ -340,6 +345,7 @@ export function Reader({
       </div>
       {annotator.dialogs}
     </div>
+    </TabScopeContext.Provider>
     </SourcePathContext.Provider>
   );
 }

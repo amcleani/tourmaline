@@ -96,15 +96,10 @@
 }
 .tourmaline-toolbar .clickable-icon:disabled,
 .tourmaline-embed-bar .clickable-icon:disabled { opacity: 0.4; cursor: default; }
-/* Until 14c brings the formula-previewing editor. */
-.tourmaline-note-input {
-  width: 100%;
-  min-height: 5em;
-  resize: vertical;
-  font-family: var(--font-text);
-}
 .tourmaline .note-view.markdown-rendered > :first-child { margin-top: 0; }
 .tourmaline .note-view.markdown-rendered > :last-child { margin-bottom: 0; }
 /* Dialogs (Edit categories) over the whole window, above Obsidian's own layers. */
 .tourmaline-layer { position: fixed; inset: 0; z-index: var(--layer-modal); pointer-events: none; }
 .tourmaline-layer > * { pointer-events: auto; }
+/* Obsidian hides completion details ("preamble, 1 argument") in its own editors. */
+.tourmaline .note-editor .cm-tooltip.cm-tooltip-autocomplete .cm-completionDetail { display: inline; }

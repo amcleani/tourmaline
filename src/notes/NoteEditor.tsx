@@ -4,7 +4,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderText } from "@codemirror/view";
+import { EditorView, keymap, placeholder as placeholderText, tooltips } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { onMathChange } from "../math/engine";
 import { texCompletionSource } from "../math/completions";
@@ -25,6 +25,28 @@ interface Props {
 export interface NoteEditorHandle {
   focus: () => void;
   hasFocus: () => boolean;
+}
+
+/**
+ * The part of the window tooltips (the completion list and its info) can be
+ * seen in: inside every ancestor that clips its content. Fixed tooltips
+ * escape the viewer's scrolling, but not when an ancestor makes itself their
+ * containing block (as Obsidian's panes do), so CodeMirror must place them
+ * within it (the info on the side that fits).
+ */
+function visibleSpace(view: EditorView) {
+  const win = view.dom.ownerDocument.defaultView ?? window;
+  const space = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+  for (let el = view.dom.parentElement; el; el = el.parentElement) {
+    const style = win.getComputedStyle(el);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const r = el.getBoundingClientRect();
+    space.left = Math.max(space.left, r.left);
+    space.top = Math.max(space.top, r.top);
+    space.right = Math.min(space.right, r.right);
+    space.bottom = Math.min(space.bottom, r.bottom);
+  }
+  return space;
 }
 
 const highlight = HighlightStyle.define([
@@ -83,6 +105,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
           syntaxHighlighting(highlight),
           mathPreview(),
           autocompletion({ override: [texCompletionSource, (cx) => wikilinkCompletionSource(cx)], icons: false }),
+          tooltips({ tooltipSpace: visibleSpace }),
           EditorView.lineWrapping,
           placeholderText(placeholder ?? ""),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel }),

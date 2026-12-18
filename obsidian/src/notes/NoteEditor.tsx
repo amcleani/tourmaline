@@ -1,44 +1,30 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useContext, useEffect, useRef } from "react";
 import { Scope } from "obsidian";
-import { hostApp } from "../host";
+import { NoteEditor as SharedNoteEditor, type NoteEditorHandle } from "../../../src/notes/NoteEditor";
+import { setWikilinkContext } from "../../../src/notes/wikilinks";
+import { TabScopeContext, hostApp } from "../host";
+import { noteKey } from "./noteKeys";
+import { buildVaultIndex, linkFormat } from "./vaultIndex";
 
-interface Props {
-  value: string;
-  onChange: (value: string) => void;
-  onBlur?: () => void;
-  /** Mod+Enter. */
-  onSubmit?: () => void;
-  ariaLabel: string;
-  placeholder?: string;
-}
+export type { NoteEditorHandle };
 
-export interface NoteEditorHandle {
-  focus: () => void;
-  hasFocus: () => boolean;
-}
+type Props = React.ComponentProps<typeof SharedNoteEditor>;
 
 // The plugin's NoteEditor (obsidian/vite.config.ts puts it in place of
-// src/notes/NoteEditor.tsx) until phase 14c brings the CodeMirror editor
-// with formulas previewed in place: a plain text field with the same props.
-// Obsidian reads hotkeys on the window before the page does (its own
-// Ctrl+Enter would win), so while the field has focus a key scope of its
-// own takes Mod+Enter.
-export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
-  { value, onChange, onBlur, onSubmit, ariaLabel, placeholder },
-  ref,
-) {
-  const area = useRef<HTMLTextAreaElement>(null);
-  const submit = useRef(onSubmit);
-  submit.current = onSubmit;
+// src/notes/NoteEditor.tsx for the shared components): the desktop app's
+// CodeMirror editor, its formulas previewed by Obsidian's MathJax (the
+// plugin's math engine), with two things only Obsidian can give it:
+// - `[[` suggests the vault's notes from Obsidian's metadata cache, read
+//   again each time the editor takes focus;
+// - Obsidian reads hotkeys on the window before the page does, so while the
+//   editor has focus a key scope of its own decides what each key is for
+//   (noteKeys.ts): Mod+Enter finishes the note, and in an embed Obsidian's
+//   editing hotkeys don't reach the note around it.
+export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(props, ref) {
+  const submit = useRef(props.onSubmit);
+  submit.current = props.onSubmit;
   const scope = useRef<Scope | null>(null);
-  useImperativeHandle(
-    ref,
-    () => ({
-      focus: () => area.current?.focus(),
-      hasFocus: () => !!area.current && area.current === area.current.ownerDocument.activeElement,
-    }),
-    [],
-  );
+  const tabScope = useContext(TabScopeContext);
 
   const release = () => {
     if (scope.current) hostApp().keymap.popScope(scope.current);
@@ -47,29 +33,23 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEdito
   useEffect(() => release, []);
 
   return (
-    <textarea
-      ref={area}
-      className="tourmaline-note-input"
-      value={value}
-      rows={4}
-      aria-label={ariaLabel}
-      placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value)}
+    <div
+      className="tourmaline-note-editor"
       onFocus={() => {
-        release();
+        if (scope.current) return;
         const app = hostApp();
-        const s = new Scope(app.scope);
-        s.register(["Mod"], "Enter", () => {
-          submit.current?.();
-          return false;
-        });
+        setWikilinkContext({ index: buildVaultIndex(app), vaultName: app.vault.getName(), format: linkFormat(app) });
+        const s = new Scope(tabScope ?? app.scope);
+        s.register(null, null, (e) => noteKey(e, !tabScope, () => submit.current?.()));
         app.keymap.pushScope(s);
         scope.current = s;
       }}
-      onBlur={() => {
-        release();
-        onBlur?.();
+      onBlur={(e) => {
+        // Still inside (the completion list): keep the scope.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) release();
       }}
-    />
+    >
+      <SharedNoteEditor ref={ref} {...props} />
+    </div>
   );
 });
