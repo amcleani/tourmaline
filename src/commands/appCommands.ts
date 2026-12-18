@@ -373,7 +373,7 @@ export function appCommands(a: AppActions): Command[] {
       keywords: ["down", "forward", "line", "sentence"],
       shortcut: "ArrowDown",
       menu: { menu: "View", group: 3, order: 2 },
-      when: (ctx) => ctx.hasDocument && ctx.focusMode,
+      when: (ctx) => ctx.hasDocument && ctx.focusMode && !ctx.focusEmpty,
       run: a.focusNext,
     },
     {
@@ -382,7 +382,7 @@ export function appCommands(a: AppActions): Command[] {
       keywords: ["up", "back", "line", "sentence"],
       shortcut: "ArrowUp",
       menu: { menu: "View", group: 3, order: 3 },
-      when: (ctx) => ctx.hasDocument && ctx.focusMode,
+      when: (ctx) => ctx.hasDocument && ctx.focusMode && !ctx.focusEmpty,
       run: a.focusPrevious,
     },
     {

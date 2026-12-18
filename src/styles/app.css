@@ -527,7 +527,11 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   transform: translateX(-50%);
   z-index: 20;
   max-width: calc(100vw - 32px);
+  /* Only text: what is under it stays clickable. */
+  pointer-events: none;
 }
+/* Above focus mode's bar (two rows of it in a narrow window), which sits in the same place. */
+.app:has(.focus-bar) .notice-region { bottom: 92px; }
 .notice {
   display: block;
   padding: 8px 14px;

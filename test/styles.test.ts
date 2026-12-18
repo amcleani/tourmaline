@@ -21,4 +21,12 @@ describe("the stylesheet", () => {
     expect(getComputedStyle(document.querySelector(".visually-hidden")!).position).toBe("absolute");
     expect(getComputedStyle(document.querySelector(".annotation-list")!).position).toBe("relative");
   });
+
+  it("keeps a notice off focus mode's bar, and lets clicks through it", () => {
+    document.body.innerHTML = `<div class="app"><div class="notice-region"></div><div class="focus-bar"></div></div>`;
+    const bottom = (selector: string) => parseFloat(getComputedStyle(document.querySelector(selector)!).bottom);
+    // The bar is up to about 60 px tall when it wraps.
+    expect(bottom(".notice-region")).toBeGreaterThanOrEqual(bottom(".focus-bar") + 60);
+    expect(getComputedStyle(document.querySelector(".notice-region")!).pointerEvents).toBe("none");
+  });
 });

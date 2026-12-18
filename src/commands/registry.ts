@@ -52,6 +52,8 @@ export interface CommandContext {
   hasExportFile: boolean;
   /** Focus mode is on for the open document. */
   focusMode: boolean;
+  /** Focus mode found nothing to step through (a scanned paper): the arrows scroll. */
+  focusEmpty: boolean;
   /** The open tab has places to go back or forward to (after following links). */
   canGoBack: boolean;
   canGoForward: boolean;
@@ -87,6 +89,7 @@ export const IDLE_CONTEXT: CommandContext = {
   canExport: false,
   hasExportFile: false,
   focusMode: false,
+  focusEmpty: false,
   canGoBack: false,
   canGoForward: false,
   splitOpen: false,
