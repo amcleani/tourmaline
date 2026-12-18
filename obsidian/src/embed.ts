@@ -29,6 +29,8 @@ export class TourmalineEmbed extends Component {
     const box = (this.box ??= this.context.containerEl.createDiv({ cls: "tourmaline tourmaline-embed" }));
     box.style.height = `${height ?? DEFAULT_HEIGHT}px`;
     const bytes = new Uint8Array(await this.plugin.app.vault.readBinary(this.file));
+    // Before pdf.js takes the bytes over.
+    const work = await this.plugin.identify(this.file, bytes);
     if (this.unloaded) return;
     this.root?.unmount();
     this.root = createRoot(box);
@@ -37,6 +39,11 @@ export class TourmalineEmbed extends Component {
       createElement(Reader, {
         bytes,
         name: file.basename,
+        path: file.path,
+        work,
+        checkText: this.plugin.checkText,
+        history: this.plugin.history,
+        onError: this.plugin.reportError,
         mode: "embed",
         initial: { anchor: page !== undefined ? { page, fraction: 0 } : null },
         onOpen: (at: number) =>

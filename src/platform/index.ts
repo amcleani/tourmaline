@@ -16,9 +16,10 @@ import type { VaultSettings } from "../vault/notes";
 import type { VaultIndex } from "../notes/wikilinks";
 import type { WriteAnnotation } from "../annotations/writeback";
 import { sha256Hex } from "../util/hash";
-import { MemoryLibrary } from "./memoryLibrary";
+import { MemoryLibrary, type LibraryBackend, type LibraryChange } from "./memoryLibrary";
 
 export { sha256Hex };
+export type { LibraryBackend, LibraryChange };
 
 export interface DocumentInfo {
   /** SHA-256 of this exact version of the file. */
@@ -62,6 +63,27 @@ let memory: MemoryLibrary | null = null;
 /** The browser stand-in for the library (exported for tests). */
 export function memoryLibrary(): MemoryLibrary {
   return (memory ??= new MemoryLibrary());
+}
+
+let backend: LibraryBackend | null = null;
+/** The library outside the desktop app: the one set (the Obsidian plugin's vault store), else the browser stand-in. */
+function library(): LibraryBackend {
+  return backend ?? memoryLibrary();
+}
+
+/** Keeps annotations and categories in `b` instead of the browser stand-in (the Obsidian plugin); null to stop. */
+export function setLibraryBackend(b: LibraryBackend | null): void {
+  backend = b;
+}
+
+/**
+ * Calls `handler` when the library changes outside this caller: another view
+ * of the same paper, or another program (the plugin's vault store). Never
+ * in the desktop app, where one window owns the library.
+ */
+export function onLibraryChange(handler: (change: LibraryChange) => void): () => void {
+  if (isTauri()) return () => {};
+  return library().subscribe?.(handler) ?? (() => {});
 }
 
 /** Splits `open_document`'s response: u32 header length, JSON header, file bytes. */
@@ -125,18 +147,18 @@ export async function savePosition(workId: string, position: string): Promise<vo
 // ---- Annotations -------------------------------------------------------------
 
 export async function listAnnotations(workId: string, fileId: string): Promise<Annotation[]> {
-  if (!isTauri()) return memoryLibrary().list(workId, fileId);
+  if (!isTauri()) return library().list(workId, fileId);
   return invoke<Annotation[]>("list_annotations", { workId, fileId });
 }
 
 export async function createAnnotation(annotation: NewAnnotation): Promise<Annotation> {
-  if (!isTauri()) return memoryLibrary().create(annotation);
+  if (!isTauri()) return library().create(annotation);
   return invoke<Annotation>("create_annotation", { annotation: annotation as unknown as Record<string, unknown> });
 }
 
 /** Imports annotations found in a PDF; each only once per paper (even after it's deleted). */
 export async function importAnnotations(annotations: NewAnnotation[]): Promise<ImportResult> {
-  if (!isTauri()) return memoryLibrary().import(annotations);
+  if (!isTauri()) return library().import(annotations);
   return invoke<ImportResult>("import_annotations", { annotations: annotations as unknown as Record<string, unknown>[] });
 }
 
@@ -166,13 +188,13 @@ export async function saveAnnotationsToPdf(
  */
 export async function repairImportedNotes(repairs: { id: string; note: string }[]): Promise<string[]> {
   if (repairs.length === 0) return [];
-  if (!isTauri()) return memoryLibrary().repairImportedNotes(repairs);
+  if (!isTauri()) return library().repairImportedNotes(repairs);
   return invoke<string[]>("repair_imported_notes", { repairs });
 }
 
 /** Keys of the annotations already imported into a paper (deleted ones too). */
 export async function importedKeys(workId: string): Promise<string[]> {
-  if (!isTauri()) return memoryLibrary().importedKeys(workId);
+  if (!isTauri()) return library().importedKeys(workId);
   return invoke<string[]>("imported_keys", { workId });
 }
 
@@ -184,47 +206,43 @@ export async function pdfAnnotationNames(path: string | null, fileId: string): P
 }
 
 export async function updateAnnotation(id: string, fileId: string, edit: AnnotationEdit): Promise<Annotation> {
-  if (!isTauri()) return memoryLibrary().update(id, fileId, edit);
+  if (!isTauri()) return library().update(id, fileId, edit);
   return invoke<Annotation>("update_annotation", { id, fileId, edit: edit as unknown as Record<string, unknown> });
 }
 
 export async function deleteAnnotation(id: string): Promise<void> {
-  if (!isTauri()) return memoryLibrary().delete(id);
+  if (!isTauri()) return library().delete(id);
   return invoke("delete_annotation", { id });
 }
 
 export async function restoreAnnotation(id: string, fileId: string): Promise<Annotation> {
-  if (!isTauri()) return memoryLibrary().restore(id, fileId);
+  if (!isTauri()) return library().restore(id, fileId);
   return invoke<Annotation>("restore_annotation", { id, fileId });
 }
 
 export async function savePlacements(fileId: string, updates: PlacementUpdate[], pageHashes: PageHash[]): Promise<void> {
-  if (!isTauri()) return memoryLibrary().savePlacements(fileId, updates, pageHashes);
+  if (!isTauri()) return library().savePlacements(fileId, updates, pageHashes);
   return invoke("save_placements", { fileId, updates, pageHashes });
 }
 
 export async function listCategories(): Promise<Category[]> {
-  if (!isTauri()) return memoryLibrary().listCategories();
+  if (!isTauri()) return library().listCategories();
   return invoke<Category[]>("list_categories");
 }
 
 export async function saveCategories(categories: Category[]): Promise<Category[]> {
-  if (!isTauri()) return memoryLibrary().saveCategories(categories);
+  if (!isTauri()) return library().saveCategories(categories);
   return invoke<Category[]>("save_categories", { categories });
 }
 
 /** Stores the PNG of an area annotation; resolves to its path relative to the data folder. */
 export async function saveAttachment(annotationId: string, png: Uint8Array): Promise<string> {
-  if (!isTauri()) return memoryLibrary().saveAttachment(annotationId, png);
+  if (!isTauri()) return library().saveAttachment(annotationId, png);
   return invoke<string>("save_attachment", png, { "annotation-id": annotationId });
 }
 
 export async function readAttachment(annotationId: string): Promise<Uint8Array> {
-  if (!isTauri()) {
-    const png = memoryLibrary().attachments.get(annotationId);
-    if (!png) throw new Error("no attachment");
-    return png;
-  }
+  if (!isTauri()) return library().readAttachment(annotationId);
   return new Uint8Array(await invoke<ArrayBuffer>("read_attachment", { id: annotationId }));
 }
 

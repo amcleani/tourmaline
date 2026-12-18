@@ -415,12 +415,46 @@ Subpaths `#page=`/`#height=` (`subpath.ts`) come as the embed's subpath or the
 view's ephemeral state. Actions are one table, `commands.ts`: each
 becomes an Obsidian command (palette, the user's hotkeys) and the view's
 own `Scope` takes their `keys` (Ctrl+=/-/0 zoom the PDF, not Obsidian);
-toolbar buttons call the same `ReaderHandle` methods. Reading places are
-in the plugin's data (`places.ts`, by path, written at most every 10 s and
-when a PDF closes) until annotations get their store (14b). PdfViewer does
+toolbar buttons call the same `ReaderHandle` methods. Two kinds of default
+keys: `scopeKeys` go in the PDF tab's Scope (they beat Obsidian's
+hotkeys, which it reads on the window in the capture phase), `keys`
+(H, N, A, Delete, Mod+Z...) and 1-9 are handled by the reader itself
+while focus is in it and not in one of its text fields (an embed sits
+inside the note editor's contenteditable, which doesn't count). A text field that needs a key Obsidian has a hotkey for
+pushes a Scope while focused (the plugin's `NoteEditor`, Mod+Enter).
+Reading places are in the plugin's data (`places.ts`, by path, written
+at most every 10 s, when a PDF closes and at once on a rename).
+Annotations (14b): `store/vaultLibrary.ts` is the platform's library
+backend (`setLibraryBackend`; `LibraryBackend` in
+`src/platform/memoryLibrary.ts`, which the browser stand-in implements
+too), kept in `.tourmaline/` through Obsidian's adapter (`store/fs.ts`,
+which reaches hidden folders): `works/<work id>.json` (format and
+merge in `store/workData.ts`, pure and tested), `categories.json`,
+`attachments/<id>.png`. `identify` (by SHA-256, read before pdf.js takes
+the bytes and cached per path, size and mtime in main.ts; else a path a
+file of the work had, `unconfirmed` until `checkText` compares the start of
+its text with the work's other files, `version.ts`, before the Reader
+shows annotations) gives each view its work; a new work's id is
+`workIdFor(SHA-256)` and it gets a file only with its first annotation.
+A damaged file is renamed `.damaged-<time>` with a notice; `save` reads
+back what it wrote and merges again if another writer came in between. Every change
+re-reads the file if its mtime changed, merges (newer `modified` wins,
+deletions are tombstones), writes, and tells subscribers
+(`onLibraryChange`): every `useAnnotations` of that work reloads, so a
+tab and embeds of one paper agree at once, and they share one undo
+history (`AnnotationHistory`). `useAnnotator.tsx` is App's annotation
+wiring for one reader (marks, selection toolbar, popover, area capture,
+categories dialog in a portal); the sidebar (`AnnotationsPanel`) is in
+the tab only. `NoteView`/`NoteEditor` are swapped by a build alias for
+the plugin's (`obsidian/src/notes/`): notes rendered by Obsidian's
+`MarkdownRenderer`, and a plain text field until 14c. PdfViewer does
 nothing while it has no size (an inactive tab, or a Live Preview embed,
 which Obsidian builds hidden): its viewport keeps the last real size, and
-it restores, relayouts and reports only once shown.
+it restores, relayouts and reports only once shown. Pop-out windows: the
+viewer uses its element's own window and document (`windowOf`), never the
+globals; a PDF drawn in another document gets `disableFontFace` (loadPdf's
+`ownerDocument`) and the "print" render intent (no animation frames of a
+covered main window); `instanceof Element` fails across windows.
 Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
 plugin built into its `.obsidian/plugins/tourmaline/`), never in the
 Academia vault; Obsidian's DevTools console refuses pasted code, so debug

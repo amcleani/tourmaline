@@ -51,7 +51,13 @@ class BuiltInDataFactory {
   }
 }
 
-export function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+/**
+ * Opens a PDF. `ownerDocument`: the document its pages are drawn in. Fonts
+ * are registered in this window's document, and a canvas in another one (an
+ * Obsidian pop-out window) can't use them, so there pdf.js draws the glyphs
+ * as shapes instead.
+ */
+export function loadPdf(bytes: Uint8Array, ownerDocument?: Document): Promise<PDFDocumentProxy> {
   const base = assetBase ?? new URL(`${import.meta.env.BASE_URL}pdfjs/`, window.location.href).toString();
   return getDocument({
     data: bytes,
@@ -61,5 +67,6 @@ export function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
     iccUrl: `${base}iccs/`,
     wasmUrl: `${base}wasm/`,
     ...(builtIn ? { BinaryDataFactory: BuiltInDataFactory, useWorkerFetch: false } : {}),
+    ...(ownerDocument && ownerDocument !== globalThis.document ? { disableFontFace: true } : {}),
   }).promise;
 }

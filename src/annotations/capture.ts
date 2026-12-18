@@ -5,8 +5,16 @@ import type { PdfRect } from "../pdf/search";
 const CAPTURE_DPI = 200;
 const MAX_PIXELS = 8_000_000;
 
-/** Renders a rectangle of a page (PDF space) to PNG bytes. */
-export async function renderRegion(pdf: PDFDocumentProxy, pageIndex: number, rect: PdfRect): Promise<Uint8Array> {
+/**
+ * Renders a rectangle of a page (PDF space) to PNG bytes. `ownerDocument`:
+ * where the document's fonts are (loadPdf's), if not this window's.
+ */
+export async function renderRegion(
+  pdf: PDFDocumentProxy,
+  pageIndex: number,
+  rect: PdfRect,
+  ownerDocument: Document = document,
+): Promise<Uint8Array> {
   const page = await pdf.getPage(pageIndex + 1);
   const [x0, y0, x1, y1] = rect;
   const area = Math.max(1, (x1 - x0) * (y1 - y0));
@@ -16,7 +24,7 @@ export async function renderRegion(pdf: PDFDocumentProxy, pageIndex: number, rec
   const [bx, by] = viewport.convertToViewportPoint(x1, y1);
   const left = Math.floor(Math.min(ax, bx));
   const top = Math.floor(Math.min(ay, by));
-  const canvas = document.createElement("canvas");
+  const canvas = ownerDocument.createElement("canvas");
   canvas.width = Math.max(1, Math.ceil(Math.max(ax, bx)) - left);
   canvas.height = Math.max(1, Math.ceil(Math.max(ay, by)) - top);
   // "print" renders straight through instead of pacing itself with animation

@@ -25,6 +25,8 @@ interface Props {
   onEditNote: () => void;
   /** Rendered under the list when the selected entry can't be shown on the page (orphans). */
   inlineEditor?: React.ReactNode;
+  /** What to say when there are no annotations yet (the default names the desktop app's menus). */
+  emptyHint?: string;
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -55,11 +57,13 @@ export function AnnotationsPanel({
   onChoose,
   onEditNote,
   inlineEditor,
+  emptyHint,
 }: Props) {
   const highlightKey = useShortcut("annot.highlight");
   const [query, setQuery] = useState("");
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const listId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Chips for the categories in use, plus any hidden one (so it can be shown again).
   const used = useMemo(() => {
@@ -101,7 +105,9 @@ export function AnnotationsPanel({
   };
 
   useEffect(() => {
-    if (selectedId) document.getElementById(`${listId}-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+    // The panel's own document: an Obsidian pop-out window has its own.
+    const doc = panelRef.current?.ownerDocument ?? document;
+    if (selectedId) doc.getElementById(`${listId}-${selectedId}`)?.scrollIntoView({ block: "nearest" });
   }, [selectedId, listId]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -159,7 +165,7 @@ export function AnnotationsPanel({
     });
 
   return (
-    <div className="annotations-panel">
+    <div className="annotations-panel" ref={panelRef}>
       <div className="panel-filters">
         <input
           type="search"
@@ -193,7 +199,8 @@ export function AnnotationsPanel({
       )}
       {annotations.length === 0 ? (
         <p className="panel-status muted">
-          No annotations yet. Select text and {highlightKey ? `press ${highlightKey} (or a category key)` : "use Annotate › Highlight selection"}, or use Annotate › Capture area.
+          {emptyHint ??
+            `No annotations yet. Select text and ${highlightKey ? `press ${highlightKey} (or a category key)` : "use Annotate › Highlight selection"}, or use Annotate › Capture area.`}
         </p>
       ) : visible.length === 0 ? (
         <p className="panel-status muted">No annotations match.</p>

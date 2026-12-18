@@ -4,6 +4,7 @@ import { FileView, Scope, type TFile, type WorkspaceLeaf } from "obsidian";
 import { READER_COMMANDS } from "./commands";
 import { Reader, type ReaderHandle } from "./Reader";
 import { parseSubpath } from "./subpath";
+import type { Identity } from "./store/vaultLibrary";
 import type TourmalinePlugin from "./main";
 
 export const VIEW_TYPE = "tourmaline-pdf";
@@ -11,8 +12,8 @@ export const VIEW_TYPE = "tourmaline-pdf";
 /** A PDF in a tab of its own, shown by Tourmaline's viewer. */
 export class TourmalineView extends FileView {
   private root: Root | null = null;
-  /** The file's bytes and a key for this load (a rename re-renders without reloading). */
-  private shown: { bytes: Uint8Array; key: number } | null = null;
+  /** The file's bytes, which paper it is, and a key for this load (a rename re-renders without reloading). */
+  private shown: { bytes: Uint8Array; work: Identity | null; key: number } | null = null;
   private loads = 0;
   reader: ReaderHandle | null = null;
   /** A page asked for (by a link) before the reader was there to take it. */
@@ -41,9 +42,15 @@ export class TourmalineView extends FileView {
   onload() {
     super.onload();
     this.contentEl.addClass("tourmaline", "tourmaline-view");
+    // The file replaced on disk (a new version, another download): show what is there now.
+    this.registerEvent(
+      this.app.vault.on("modify", (changed) => {
+        if (changed === this.file) void this.onLoadFile(this.file);
+      }),
+    );
     this.scope = new Scope(this.app.scope);
     for (const command of READER_COMMANDS) {
-      for (const [modifiers, key] of command.keys ?? []) {
+      for (const [modifiers, key] of command.scopeKeys ?? []) {
         this.scope.register(modifiers, key, () => {
           if (this.reader) command.run(this.reader);
           return false;
@@ -54,8 +61,10 @@ export class TourmalineView extends FileView {
 
   async onLoadFile(file: TFile) {
     const bytes = new Uint8Array(await this.plugin.app.vault.readBinary(file));
+    // Before pdf.js takes the bytes over.
+    const work = await this.plugin.identify(file, bytes);
     if (this.file !== file) return;
-    this.shown = { bytes, key: ++this.loads };
+    this.shown = { bytes, work, key: ++this.loads };
     this.root?.unmount();
     this.root = createRoot(this.contentEl);
     this.renderReader();
@@ -66,7 +75,8 @@ export class TourmalineView extends FileView {
     this.renderReader();
   }
 
-  private renderReader() {
+  /** Draws the reader again with the current name and settings (it keeps its document and place). */
+  renderReader() {
     const file = this.file;
     if (!this.root || !this.shown || !file) return;
     this.root.render(
@@ -74,7 +84,14 @@ export class TourmalineView extends FileView {
         key: this.shown.key,
         bytes: this.shown.bytes,
         name: file.basename,
+        path: file.path,
+        work: this.shown.work,
+        checkText: this.plugin.checkText,
+        history: this.plugin.history,
         mode: "full",
+        sidebarOpen: this.plugin.settings.sidebarOpen,
+        onSidebarOpen: (open: boolean) => void this.plugin.setSidebarOpen(open),
+        onError: this.plugin.reportError,
         initial: this.plugin.places.get(file.path),
         onPlace: (place) => {
           if (this.file) this.plugin.places.set(this.file.path, place);

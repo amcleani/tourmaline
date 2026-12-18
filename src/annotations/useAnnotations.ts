@@ -5,6 +5,7 @@ import {
   deleteAnnotation,
   importAnnotations,
   listAnnotations,
+  onLibraryChange,
   repairImportedNotes,
   restoreAnnotation,
   saveAttachment,
@@ -31,6 +32,8 @@ export interface OpenDoc {
   workId: string;
   fileId: string;
   pdf: PDFDocumentProxy;
+  /** The document its pages are drawn in, if not this window's (loadPdf's ownerDocument). */
+  ownerDocument?: Document;
 }
 
 /** A change that can be undone and redone. */
@@ -41,6 +44,36 @@ type Op =
   | { kind: "edit"; id: string; before: AnnotationEdit; after: AnnotationEdit };
 
 const UNDO_LIMIT = 100;
+
+/**
+ * Undo history by work. Each useAnnotations has its own unless given one to
+ * share: the Obsidian plugin shares one between every view of a paper (its
+ * tab and its embeds), so Undo undoes the last change made in any of them.
+ */
+export class AnnotationHistory {
+  private stacks = new Map<string, { undo: Op[]; redo: Op[] }>();
+  private listeners = new Set<() => void>();
+
+  of(workId: string) {
+    let h = this.stacks.get(workId);
+    if (!h) this.stacks.set(workId, (h = { undo: [], redo: [] }));
+    return h;
+  }
+
+  peek(workId: string) {
+    return this.stacks.get(workId);
+  }
+
+  /** Tells every hook using this history that it changed (their Undo may now be possible). */
+  changed() {
+    for (const l of this.listeners) l();
+  }
+
+  listen(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
 
 const editOf = (a: Annotation): AnnotationEdit => ({ categoryId: a.categoryId, colour: a.colour, note: a.note });
 
@@ -93,7 +126,11 @@ async function withRepairedNotes(list: Annotation[]): Promise<Annotation[]> {
  * Ctrl+Z, a note saving while the category changes) apply in order and each
  * starts from the result of the previous one.
  */
-export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err: unknown) => void) {
+export function useAnnotations(
+  doc: OpenDoc | null,
+  onError: (what: string, err: unknown) => void,
+  options: { history?: AnnotationHistory } = {},
+) {
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [reanchoring, setReanchoring] = useState(false);
   /** `workId:fileId` whose list has been loaded. */
@@ -116,19 +153,17 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
   }, []);
 
   // Undo history per work, so switching tabs keeps each paper's history.
-  const history = useRef(new Map<string, { undo: Op[]; redo: Op[] }>());
+  const ownHistory = useRef<AnnotationHistory | null>(null);
+  const history = options.history ?? (ownHistory.current ??= new AnnotationHistory());
   const [historyVersion, setHistoryVersion] = useState(0);
-  const stacks = (workId: string) => {
-    let h = history.current.get(workId);
-    if (!h) history.current.set(workId, (h = { undo: [], redo: [] }));
-    return h;
-  };
+  useEffect(() => history.listen(() => setHistoryVersion((v) => v + 1)), [history]);
+  const stacks = (workId: string) => history.of(workId);
   const push = (workId: string, op: Op) => {
     const h = stacks(workId);
     h.undo.push(op);
     if (h.undo.length > UNDO_LIMIT) h.undo.shift();
     h.redo = [];
-    setHistoryVersion((v) => v + 1);
+    history.changed();
   };
 
   const show = useCallback((list: Annotation[]) => {
@@ -164,6 +199,30 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
       cancelled = true;
     };
   }, [workId, fileId, pdf, show]);
+
+  // Changes made elsewhere (another view of the paper, another program):
+  // the store is the truth, so what it lists is shown, even an annotation
+  // this view deleted (another view undid that).
+  useEffect(() => {
+    if (!workId || !fileId || !pdf) return;
+    let cancelled = false;
+    const unsubscribe = onLibraryChange((change) => {
+      if (change.kind !== "annotations" || change.workId !== workId) return;
+      enqueue(async () => {
+        if (cancelled) return;
+        const list = await listAnnotations(workId, fileId);
+        const unplaced = list.filter((a) => !a.placement);
+        const placements = unplaced.length ? await placeOnFile(pdf, fileId, unplaced) : null;
+        if (cancelled) return;
+        for (const a of list) deleted.current.delete(a.id);
+        show(list.map((a) => (placements?.has(a.id) ? { ...a, placement: placements.get(a.id)!, fallback: null } : a)));
+      }).catch((err) => !cancelled && report.current("Could not load the annotations", err));
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [workId, fileId, pdf, show, enqueue]);
 
   /** Applies a change to the list if it still shows the same work. */
   const apply = useCallback(
@@ -269,7 +328,7 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
           apply(d.workId, (list) => upsert(list, created));
           push(d.workId, { kind: "create", id: created.id });
           // The picture is what goes into the note; the annotation exists even if it fails.
-          renderRegion(d.pdf, page, rect)
+          renderRegion(d.pdf, page, rect, d.ownerDocument)
             .then((png) => saveAttachment(created.id, png))
             .then((imagePath) =>
               apply(d.workId, (list) => list.map((a) => (a.id === created.id ? { ...a, imagePath } : a))),
@@ -295,6 +354,8 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
       enqueue(async () => {
         const file = fileOf.current.get(target.workId);
         if (!file || deleted.current.has(target.id)) return;
+        // Its paper is shown and it isn't listed: deleted, maybe in another view.
+        if (docRef.current?.workId === target.workId && !listRef.current.some((a) => a.id === target.id)) return;
         // The latest version, after any change queued before this one.
         const current = listRef.current.find((a) => a.id === target.id) ?? target;
         const before = editOf(current);
@@ -347,14 +408,14 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
         const h = stacks(d.workId);
         const op = (direction === "undo" ? h.undo : h.redo).pop();
         if (!op) return null;
-        setHistoryVersion((v) => v + 1);
+        history.changed();
         const hide = (op.kind === "create") === (direction === "undo");
         try {
           if (op.kind === "edit") {
             const updated = await updateAnnotation(op.id, d.fileId, direction === "undo" ? op.before : op.after);
             apply(d.workId, (list) => upsert(list, updated));
             (direction === "undo" ? h.redo : h.undo).push(op);
-            setHistoryVersion((v) => v + 1);
+            history.changed();
             return op.id;
           }
           const ids = op.kind === "delete" ? op.ids : [op.id];
@@ -371,12 +432,12 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
             apply(d.workId, (list) => restored.reduce(upsert, list));
           }
           (direction === "undo" ? h.redo : h.undo).push(op);
-          setHistoryVersion((v) => v + 1);
+          history.changed();
           return hide ? null : ids[0];
         } catch (err) {
           // Put the step back so it can be tried again.
           (direction === "undo" ? h.undo : h.redo).push(op);
-          setHistoryVersion((v) => v + 1);
+          history.changed();
           report.current(`Could not ${direction}`, err);
           return null;
         }
@@ -388,7 +449,7 @@ export function useAnnotations(doc: OpenDoc | null, onError: (what: string, err:
   /** Resolves once every change asked for so far has been saved. */
   const settled = useCallback(() => enqueue(async () => undefined), [enqueue]);
 
-  const h = workId ? history.current.get(workId) : undefined;
+  const h = workId ? history.peek(workId) : undefined;
   return {
     annotations,
     reanchoring,

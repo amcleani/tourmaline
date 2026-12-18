@@ -24,6 +24,14 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   define: { "process.env.NODE_ENV": JSON.stringify(mode === "development" ? "development" : "production") },
+  resolve: {
+    // The plugin's own versions of shared modules (same exports): notes
+    // rendered by Obsidian, and its own note editor.
+    alias: [
+      { find: /^\.\.\/notes\/NoteView$/, replacement: resolve(import.meta.dirname, "src/notes/NoteView.tsx") },
+      { find: /^\.\.\/notes\/NoteEditor$/, replacement: resolve(import.meta.dirname, "src/notes/NoteEditor.tsx") },
+    ],
+  },
   css: {
     postcss: { plugins: [scopeCss(".tourmaline", (file) => file.includes("/src/styles/"))] },
   },
@@ -43,7 +51,8 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       // Provided by Obsidian at run time.
       external: ["obsidian", "electron", /^@codemirror\//, /^@lezer\//],
-      output: { exports: "default" },
+      // One file: Obsidian installs only main.js (the desktop-only imports of src/platform stay inside, never run).
+      output: { exports: "default", codeSplitting: false },
     },
     chunkSizeWarningLimit: 4000,
   },

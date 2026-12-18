@@ -9,6 +9,38 @@ import type {
   PlacementUpdate,
 } from "../annotations/types";
 
+type Maybe<T> = T | Promise<T>;
+
+/**
+ * The annotation library outside the desktop app (where Rust keeps it): the
+ * in-memory stand-in below in a browser, or the Obsidian plugin's vault
+ * store (setLibraryBackend in platform/index.ts). The same operations as the
+ * Rust commands of src-tauri/src/annotations.rs.
+ */
+export interface LibraryBackend {
+  list(workId: string, fileId: string): Maybe<Annotation[]>;
+  create(n: NewAnnotation): Maybe<Annotation>;
+  import(list: NewAnnotation[]): Maybe<ImportResult>;
+  importedKeys(workId: string): Maybe<string[]>;
+  update(id: string, fileId: string, edit: AnnotationEdit): Maybe<Annotation>;
+  repairImportedNotes(repairs: { id: string; note: string }[]): Maybe<string[]>;
+  delete(id: string): Maybe<void>;
+  restore(id: string, fileId: string): Maybe<Annotation>;
+  savePlacements(fileId: string, updates: PlacementUpdate[], hashes: PageHash[]): Maybe<void>;
+  listCategories(): Maybe<Category[]>;
+  saveCategories(list: Category[]): Maybe<Category[]>;
+  saveAttachment(id: string, png: Uint8Array): Maybe<string>;
+  readAttachment(id: string): Maybe<Uint8Array>;
+  /**
+   * Calls `handler` when the library changes, by any view or program: a
+   * work's annotations (its id) or the categories. Returns an unsubscribe
+   * function.
+   */
+  subscribe?(handler: (change: LibraryChange) => void): () => void;
+}
+
+export type LibraryChange = { kind: "annotations"; workId: string } | { kind: "categories" };
+
 // Stand-in for the Rust library when the UI runs in a plain browser (vite dev
 // server, tests). Mirrors src-tauri/src/annotations.rs closely enough to try
 // the UI; nothing is persisted.
@@ -27,7 +59,7 @@ interface Stored extends Omit<Annotation, "placement" | "fallback"> {
   placements: Map<string, Placement & { placedAt: number }>;
 }
 
-export class MemoryLibrary {
+export class MemoryLibrary implements LibraryBackend {
   private annotations = new Map<string, Stored>();
   private pageHashes = new Map<string, string>();
   private categories: Category[] = DEFAULT_CATEGORIES.map((c) => ({ ...c }));
@@ -175,5 +207,11 @@ export class MemoryLibrary {
     this.attachments.set(id, png);
     a.imagePath = `attachments/${id}.png`;
     return a.imagePath;
+  }
+
+  readAttachment(id: string): Uint8Array {
+    const png = this.attachments.get(id);
+    if (!png) throw new Error("no attachment");
+    return png;
   }
 }

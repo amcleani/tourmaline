@@ -190,6 +190,11 @@ function usePixelRatio(): number {
   }, [ratio]);
   return ratio;
 }
+/** The window an element is in (an Obsidian pop-out window has its own document and selection). */
+function windowOf(el: Element | null | undefined): Window {
+  return el?.ownerDocument.defaultView ?? window;
+}
+
 /** A pinch is over (and the pages are drawn at the new zoom) once no event has come for this long, in ms. */
 const PINCH_SETTLE = 150;
 
@@ -329,8 +334,11 @@ export function PdfViewer({
 
   const frame = useRef(0);
   const onScroll = useCallback(() => {
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => setScrollTop(scrollRef.current?.scrollTop ?? 0));
+    // The viewer's own window's frames: the main window's stop while an
+    // Obsidian pop-out window covers it.
+    const win = windowOf(scrollRef.current);
+    win.cancelAnimationFrame(frame.current);
+    frame.current = win.requestAnimationFrame(() => setScrollTop(scrollRef.current?.scrollTop ?? 0));
   }, []);
 
   // Ctrl+wheel and trackpad pinches (which arrive as Ctrl+wheel) zoom around
@@ -433,8 +441,9 @@ export function PdfViewer({
       last = end;
       selectionReport.current?.(end);
     };
+    const win = windowOf(scrollRef.current);
     const measure = () => {
-      const sel = window.getSelection();
+      const sel = win.getSelection();
       const el = scrollRef.current;
       if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !el || !isPageTextSelection(sel, el)) return emit(null);
       if (pointerDown) return;
@@ -457,15 +466,15 @@ export function PdfViewer({
     const onUp = () => {
       if (!pointerDown) return;
       pointerDown = false;
-      requestAnimationFrame(measure);
+      win.requestAnimationFrame(measure);
     };
-    document.addEventListener("selectionchange", measure);
-    window.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("pointerup", onUp, true);
+    win.document.addEventListener("selectionchange", measure);
+    win.addEventListener("pointerdown", onDown, true);
+    win.addEventListener("pointerup", onUp, true);
     return () => {
-      document.removeEventListener("selectionchange", measure);
-      window.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("pointerup", onUp, true);
+      win.document.removeEventListener("selectionchange", measure);
+      win.removeEventListener("pointerdown", onDown, true);
+      win.removeEventListener("pointerup", onUp, true);
     };
   }, []);
 
@@ -550,13 +559,13 @@ export function PdfViewer({
         return top + r.height > el.scrollTop && top < el.scrollTop + el.clientHeight;
       },
       captureSelection() {
-        const sel = window.getSelection();
+        const sel = windowOf(scrollRef.current).getSelection();
         const el = scrollRef.current;
         if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !el || !isPageTextSelection(sel, el)) return null;
         return captureSelection(sel.getRangeAt(0), [...mountedPages.current.values()]);
       },
       clearSelection() {
-        window.getSelection()?.removeAllRanges();
+        windowOf(scrollRef.current).getSelection()?.removeAllRanges();
       },
       async selectText(pageIndex, start, end) {
         const { text, content } = await getPageText(doc, pageIndex);
@@ -575,6 +584,7 @@ export function PdfViewer({
         }
         if (!info) return false;
         const spanOf = (item: number) => [...info.itemOf].find(([, i]) => i === item)?.[0];
+        const document = scrollRef.current?.ownerDocument ?? window.document;
         const textIn = (span: Element | undefined) =>
           span ? (document.createTreeWalker(span, NodeFilter.SHOW_TEXT).nextNode() as Text | null) : null;
         const from = textIn(spanOf(firstItem));
@@ -583,7 +593,7 @@ export function PdfViewer({
         const range = document.createRange();
         range.setStart(from, Math.min(firstChar, from.length));
         range.setEnd(to, Math.min(lastChar + 1, to.length));
-        const sel = window.getSelection();
+        const sel = windowOf(scrollRef.current).getSelection();
         sel?.removeAllRanges();
         sel?.addRange(range);
         scrollRef.current?.focus({ preventScroll: true });
@@ -602,7 +612,7 @@ export function PdfViewer({
     // Shift+Left/Right (Ctrl: by word) moves the end of a selection of page
     // text, so text selected by keyboard (Select match) can be adjusted.
     if (e.shiftKey && !e.altKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      const sel = window.getSelection();
+      const sel = windowOf(e.currentTarget).getSelection();
       if (sel && !sel.isCollapsed && scrollRef.current && isPageTextSelection(sel, scrollRef.current)) {
         e.preventDefault();
         sel.modify("extend", e.key === "ArrowRight" ? "forward" : "backward", e.ctrlKey ? "word" : "character");
@@ -816,8 +826,17 @@ function PageView({
       const scaled = page.getViewport({ scale: cssScale * dpr });
       canvas.width = Math.floor(scaled.width);
       canvas.height = Math.floor(scaled.height);
-      // Storage carries which annotations Tourmaline draws itself.
-      task = page.render({ canvas, viewport: scaled, annotationMode: AnnotationMode.ENABLE_STORAGE });
+      // Storage carries which annotations Tourmaline draws itself. pdf.js
+      // paces drawing with this window's animation frames, which stop while
+      // another window (an Obsidian pop-out holding this page) covers it:
+      // there it draws straight through ("print"), as area captures do.
+      const elsewhere = canvas.ownerDocument.defaultView !== window;
+      task = page.render({
+        canvas,
+        viewport: scaled,
+        annotationMode: AnnotationMode.ENABLE_STORAGE,
+        ...(elsewhere ? { intent: "print" } : {}),
+      });
       await task.promise;
       setFailed(false);
     };
@@ -898,11 +917,12 @@ function PageView({
     const el = textRef.current;
     if (!el) return;
     el.classList.add("selecting");
+    const win = windowOf(el);
     const done = () => {
       el.classList.remove("selecting");
-      window.removeEventListener("pointerup", done);
+      win.removeEventListener("pointerup", done);
     };
-    window.addEventListener("pointerup", done);
+    win.addEventListener("pointerup", done);
   };
 
   /** The smallest mark under the pointer, if any. */
@@ -924,7 +944,7 @@ function PageView({
   // A click that isn't the end of a text selection selects the smallest mark under it.
   const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (captureMode || !viewport) return;
-    const sel = window.getSelection();
+    const sel = windowOf(e.currentTarget).getSelection();
     if (sel && !sel.isCollapsed) return;
     const [x, y] = pdfPoint(e);
     onPageClick?.(index, x, y);
@@ -934,7 +954,7 @@ function PageView({
   // that opens is about the mark under it; with text selected, it's about the text.
   const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (captureMode || !viewport) return;
-    const sel = window.getSelection();
+    const sel = windowOf(e.currentTarget).getSelection();
     if (sel && !sel.isCollapsed) return;
     const [x, y] = pdfPoint(e);
     onMarkClick?.(markUnder(x, y));

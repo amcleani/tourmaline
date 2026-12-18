@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { AnnotationHistory } from "../../src/annotations/useAnnotations";
+import { textSample } from "../../src/annotations/version";
+import { eventToShortcut, normaliseShortcut } from "../../src/commands/shortcuts";
 import { loadPdf } from "../../src/pdf/loader";
 import { PdfViewer, type ViewState, type ViewerHandle, type ZoomSpec } from "../../src/pdf/PdfViewer";
 import { ZOOM_STEPS, nextZoom, type Anchor } from "../../src/pdf/layout";
+import { AnnotationsPanel } from "../../src/ui/AnnotationsPanel";
+import { READER_COMMANDS, keyHint, type ReaderCommand } from "./commands";
+import { SourcePathContext } from "./host";
 import { Icon } from "./Icon";
+import type { Identity } from "./store/vaultLibrary";
+import { useAnnotator, type AnnotatorActions } from "./useAnnotator";
 
 /** Where a reader is, to open there again. */
 export interface ReaderPlace {
@@ -22,12 +30,26 @@ export interface ReaderHandle {
   focus(): void;
   /** Puts the cursor in the toolbar's page number (Go to page). */
   focusPageInput(): void;
+  /** Shows or hides the annotations sidebar (a tab only). */
+  toggleSidebar(): void;
+  annotations: AnnotatorActions;
 }
 
 interface Props {
   /** The PDF's bytes (pdf.js takes them over: pass a copy that isn't used elsewhere). */
   bytes: Uint8Array;
   name: string;
+  /** The PDF's vault path: links in notes resolve from it. */
+  path: string;
+  /**
+   * Which paper and version it is (VaultLibrary.identify, from the bytes
+   * before pdf.js has them); null if the store couldn't say (no annotations).
+   */
+  work: Identity | null;
+  /** Given the start of the text: the paper a file that joined one by its path really belongs to. */
+  checkText?: (identity: Identity, path: string, sample: string) => Promise<Identity>;
+  /** Undo history shared by every view of a paper. */
+  history: AnnotationHistory;
   /** A tab of its own, or an embed in a note (no toolbar or side panels; doesn't take focus). */
   mode: "full" | "embed";
   initial?: { anchor?: Anchor | null; zoom?: ZoomSpec };
@@ -35,16 +57,57 @@ interface Props {
   /** The embed's Open button: open this PDF in a tab at this page. */
   onOpen?: (page: number) => void;
   handleRef?: Ref<ReaderHandle>;
+  /** A tab: whether the annotations sidebar is open (one setting for every tab). */
+  sidebarOpen?: boolean;
+  onSidebarOpen?: (open: boolean) => void;
+  onError: (what: string, err: unknown) => void;
 }
+
+/** The reader's own keys (see commands.ts), by normalised shortcut. */
+function keyTable(mode: "full" | "embed"): Map<string, ReaderCommand> {
+  const table = new Map<string, ReaderCommand>();
+  for (const c of READER_COMMANDS) {
+    if (c.tabOnly && mode === "embed") continue;
+    for (const key of c.keys ?? []) table.set(normaliseShortcut(key), c);
+  }
+  return table;
+}
+const KEYS = { full: keyTable("full"), embed: keyTable("embed") };
+
+/**
+ * Typing there is text, not the reader's keys. Only fields inside the reader
+ * count: an embed sits inside the note editor's contenteditable.
+ */
+const isTextField = (el: Element, reader: Element | null) => {
+  const field = el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");
+  return !!field && !!reader?.contains(field);
+};
 
 const FIT_WIDTH: ZoomSpec = { mode: "fit-width", zoom: 1 };
 
-export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef }: Props) {
+export function Reader({
+  bytes,
+  name,
+  path,
+  work,
+  checkText,
+  history,
+  mode,
+  initial,
+  onPlace,
+  onOpen,
+  handleRef,
+  sidebarOpen = false,
+  onSidebarOpen,
+  onError,
+}: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoomSpec] = useState<ZoomSpec>(initial?.zoom ?? FIT_WIDTH);
   const [view, setView] = useState<ViewState | null>(null);
   const viewer = useRef<ViewerHandle>(null);
+  /** The reader's element: its document is where pages are drawn (a pop-out window has its own). */
+  const root = useRef<HTMLDivElement>(null);
   const pageInput = useRef<HTMLInputElement>(null);
   const applied = useRef(1);
   const pending = useRef<number | null>(null);
@@ -56,7 +119,7 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
     setDoc(null);
     setError(null);
     ready.current = false;
-    loadPdf(bytes).then(
+    loadPdf(bytes, root.current?.ownerDocument).then(
       (pdf) => {
         if (cancelled) void pdf.loadingTask.destroy();
         else {
@@ -75,6 +138,38 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
   }, [bytes]);
 
   const setZoom = useCallback((next: (applied: number) => ZoomSpec) => setZoomSpec(() => next(applied.current)), []);
+  // Annotations wait for the text check of a file that joined its paper by
+  // path (another paper saved under the same name mustn't inherit them).
+  const [confirmed, setConfirmed] = useState<Identity | null>(work && !work.unconfirmed ? work : null);
+  const check = useRef({ checkText, onError, path });
+  check.current = { checkText, onError, path };
+  useEffect(() => {
+    setConfirmed(work && !work.unconfirmed ? work : null);
+    if (!doc || !work) return;
+    let cancelled = false;
+    const { checkText: run, onError: report, path: at } = check.current;
+    if (!run) {
+      setConfirmed(work);
+      return;
+    }
+    textSample(doc)
+      .catch(() => "")
+      .then((sample) => run(work, at, sample))
+      .then(
+        (identity) => !cancelled && setConfirmed(identity),
+        (err) => {
+          if (cancelled) return;
+          report("Could not check which paper this PDF is", err);
+          if (!work.unconfirmed) setConfirmed(work);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, work]);
+  const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, onError });
+  const sidebar = useRef({ open: sidebarOpen, set: onSidebarOpen });
+  sidebar.current = { open: sidebarOpen, set: onSidebarOpen };
 
   const place = useRef(onPlace);
   place.current = onPlace;
@@ -94,8 +189,7 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
     place.current?.({ anchor: v.anchor, zoom: zoomNow.current });
   }, []);
 
-  useImperativeHandle(
-    handleRef,
+  const handle = useMemo<ReaderHandle>(
     () => ({
       goToPage(page: number) {
         if (ready.current && viewer.current) viewer.current.goToPage(page);
@@ -108,15 +202,65 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
       fitPage: () => setZoom((z) => ({ mode: "fit-page", zoom: z })),
       focus: () => viewer.current?.focus(),
       focusPageInput: () => pageInput.current?.select(),
+      toggleSidebar: () => sidebar.current.set?.(!sidebar.current.open),
+      annotations: annotator.actions,
     }),
-    [setZoom],
+    [setZoom, annotator.actions],
   );
+  useImperativeHandle(handleRef, () => handle, [handle]);
+
+  // Keys of the reader (commands.ts), and 1-9 for the categories, while
+  // focus is in it and not in a text field. Handled here, before Obsidian
+  // (or a note's editor around an embed) sees them.
+  /** Runs the reader's command for a key; false if it has none that can run now. */
+  const runKey = (e: KeyboardEvent): boolean => {
+    const shortcut = eventToShortcut(e);
+    if (!shortcut) return false;
+    if (/^[1-9]$/.test(shortcut)) return annotator.actions.category(Number(shortcut));
+    const command = KEYS[mode].get(shortcut);
+    if (!command || (command.when && !command.when(handle))) return false;
+    command.run(handle);
+    return true;
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    // (The sidebar's list stops the keys it uses itself: arrows, Enter, Space, Ctrl+A.)
+    if (e.defaultPrevented || isTextField(e.target as Element, root.current) || !runKey(e.nativeEvent)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   const pages = doc?.numPages ?? 0;
   const page = view?.page ?? 0;
 
+  const { state, actions } = annotator;
+  const annotateButtons = (
+    <>
+      <button
+        type="button"
+        className="clickable-icon"
+        aria-label={`Highlight selection (${keyHint("highlight")})`}
+        disabled={!state.hasTextSelection}
+        // Keeps the text selection.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={actions.highlight}
+      >
+        <Icon name="highlighter" />
+      </button>
+      <button
+        type="button"
+        className={`clickable-icon${state.captureMode ? " is-active" : ""}`}
+        aria-label={`Capture area (${keyHint("capture-area")})`}
+        aria-pressed={state.captureMode}
+        onClick={actions.toggleCapture}
+      >
+        <Icon name="square-dashed" />
+      </button>
+    </>
+  );
+
   return (
-    <div className={`tourmaline-reader tourmaline-${mode}-reader`}>
+    <SourcePathContext.Provider value={path}>
+    <div ref={root} className={`tourmaline-reader tourmaline-${mode}-reader`} onKeyDown={onKeyDown}>
       {mode === "full" ? (
         <Toolbar
           inputRef={pageInput}
@@ -129,10 +273,14 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
             viewer.current?.focus();
           }}
           onZoom={setZoom}
+          annotate={annotateButtons}
+          sidebarOpen={sidebarOpen}
+          onSidebar={() => onSidebarOpen?.(!sidebarOpen)}
         />
       ) : (
         <div className="tourmaline-embed-bar">
           <span className="tourmaline-page-count">{pages ? `${page + 1} / ${pages}` : ""}</span>
+          {annotateButtons}
           {onOpen && (
             <button
               type="button"
@@ -150,20 +298,49 @@ export function Reader({ bytes, name, mode, initial, onPlace, onOpen, handleRef 
           This PDF could not be opened: {error}
         </p>
       )}
-      {doc && (
-        <PdfViewer
-          doc={doc}
-          name={name}
-          zoom={zoom}
-          initialAnchor={pending.current !== null ? { page: pending.current, fraction: 0 } : initial?.anchor}
-          onViewChange={onViewChange}
-          onZoomStep={(d) => setZoom((z) => ({ mode: "custom", zoom: nextZoom(z, d) }))}
-          onZoomTo={(z) => setZoom(() => ({ mode: "custom", zoom: z }))}
-          handleRef={viewer}
-          autoFocus={mode === "full"}
-        />
-      )}
+      <div className="tourmaline-reader-body">
+        <div className="tourmaline-document document-area">
+          {doc && (
+            <PdfViewer
+              doc={doc}
+              name={name}
+              zoom={zoom}
+              initialAnchor={pending.current !== null ? { page: pending.current, fraction: 0 } : initial?.anchor}
+              onViewChange={onViewChange}
+              onZoomStep={(d) => setZoom((z) => ({ mode: "custom", zoom: nextZoom(z, d) }))}
+              onZoomTo={(z) => setZoom(() => ({ mode: "custom", zoom: z }))}
+              handleRef={viewer}
+              autoFocus={mode === "full"}
+              {...annotator.viewerProps}
+            />
+          )}
+          {state.captureMode && (
+            <div className="capture-hint" role="status">
+              Drag over the page, or use the arrow keys (Shift+arrows to resize) and Enter, to capture an area.{" "}
+              {keyHint("cancel")} or {keyHint("capture-area")} to stop.
+            </div>
+          )}
+        </div>
+        {mode === "full" && sidebarOpen && doc && (
+          <aside className="sidebar right tourmaline-sidebar" aria-label="Annotations">
+            <div className="tourmaline-sidebar-heading">
+              <h2 className="sidebar-heading">Annotations</h2>
+              <button
+                type="button"
+                className="clickable-icon"
+                aria-label="Edit categories…"
+                onClick={actions.editCategories}
+              >
+                <Icon name="tags" />
+              </button>
+            </div>
+            <AnnotationsPanel {...annotator.panelProps} />
+          </aside>
+        )}
+      </div>
+      {annotator.dialogs}
     </div>
+    </SourcePathContext.Provider>
   );
 }
 
@@ -175,6 +352,9 @@ function Toolbar({
   applied,
   onPage,
   onZoom,
+  annotate,
+  sidebarOpen,
+  onSidebar,
 }: {
   inputRef: Ref<HTMLInputElement>;
   page: number;
@@ -183,6 +363,9 @@ function Toolbar({
   applied: number;
   onPage: (page: number) => void;
   onZoom: (next: (applied: number) => ZoomSpec) => void;
+  annotate: React.ReactNode;
+  sidebarOpen: boolean;
+  onSidebar: () => void;
 }) {
   const [typed, setTyped] = useState<string | null>(null);
   const go = () => {
@@ -210,6 +393,8 @@ function Toolbar({
       />
       <span className="tourmaline-page-count">/ {pages || "…"}</span>
       <span className="tourmaline-toolbar-gap" />
+      {annotate}
+      <span className="tourmaline-toolbar-separator" />
       <button
         type="button"
         className="clickable-icon"
@@ -244,6 +429,16 @@ function Toolbar({
         onClick={() => onZoom((z) => ({ mode: "custom", zoom: nextZoom(z, 1) }))}
       >
         <Icon name="zoom-in" />
+      </button>
+      <span className="tourmaline-toolbar-separator" />
+      <button
+        type="button"
+        className={`clickable-icon${sidebarOpen ? " is-active" : ""}`}
+        aria-label="Annotations sidebar"
+        aria-pressed={sidebarOpen}
+        onClick={onSidebar}
+      >
+        <Icon name="panel-right" />
       </button>
     </div>
   );

@@ -1,5 +1,11 @@
-import { Notice, Plugin, PluginSettingTab, Setting, type App, type MarkdownView, type TFile, type WorkspaceLeaf } from "obsidian";
+import { Notice, Plugin, PluginSettingTab, Setting, TFile, type App, type MarkdownView, type WorkspaceLeaf } from "obsidian";
+import { AnnotationHistory } from "../../src/annotations/useAnnotations";
+import { setLibraryBackend } from "../../src/platform";
+import { sha256Hex } from "../../src/util/hash";
 import { TourmalineEmbed } from "./embed";
+import { setHostApp } from "./host";
+import { adapterFs } from "./store/fs";
+import { VaultLibrary, type Identity } from "./store/vaultLibrary";
 import { Places } from "./places";
 import { setUpPdfJs, tearDownPdfJs } from "./pdfjs";
 import { READER_COMMANDS } from "./commands";
@@ -13,9 +19,11 @@ import "./styles.css";
 interface Settings {
   /** Tourmaline's viewer opens PDF files and embeds (else Obsidian's own). */
   replaceViewer: boolean;
+  /** PDF tabs show the annotations sidebar. */
+  sidebarOpen: boolean;
 }
 
-const DEFAULT_SETTINGS: Settings = { replaceViewer: true };
+const DEFAULT_SETTINGS: Settings = { replaceViewer: true, sidebarOpen: true };
 
 interface Data {
   settings?: Partial<Settings>;
@@ -28,6 +36,12 @@ const OBSIDIAN_PDF_VIEW = "pdf";
 export default class TourmalinePlugin extends Plugin {
   settings: Settings = DEFAULT_SETTINGS;
   places!: Places;
+  /** Annotations and categories, kept in the vault's `.tourmaline/` folder. */
+  library!: VaultLibrary;
+  /** Undo history shared by every view of a paper (its tab and its embeds). */
+  readonly history = new AnnotationHistory();
+  /** Each PDF's SHA-256 by path, with the size and time it was read at: notes re-render embeds often. */
+  private hashes = new Map<string, { size: number; mtime: number; hash: string }>();
   /** Gives PDFs back to Obsidian's viewer; set while Tourmaline's has them. */
   private release: (() => void) | null = null;
 
@@ -36,12 +50,35 @@ export default class TourmalinePlugin extends Plugin {
     this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
     this.places = new Places(data.places, () => void this.save());
     setUpPdfJs();
+    setHostApp(this.app);
+    this.library = new VaultLibrary(adapterFs(this.app.vault.adapter), Date.now, (message) => {
+      console.warn(`Tourmaline: ${message}`);
+      new Notice(`Tourmaline: ${message}`, 0);
+    });
+    setLibraryBackend(this.library);
 
     this.registerView(VIEW_TYPE, (leaf) => new TourmalineView(leaf, this));
     this.addSettingTab(new TourmalineSettingTab(this.app, this));
     this.addReaderCommands();
-    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.places.rename(oldPath, file.path)));
-    this.registerEvent(this.app.vault.on("delete", (file) => this.places.delete(file.path)));
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        this.places.rename(oldPath, file.path);
+        const hash = this.hashes.get(oldPath);
+        this.hashes.delete(oldPath);
+        if (hash) this.hashes.set(file.path, hash);
+        if (file instanceof TFile && file.extension === "pdf") {
+          this.library.rename(oldPath, file.path).catch((err) => this.reportError(`Could not record that ${oldPath} moved`, err));
+        }
+      }),
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        this.places.delete(file.path);
+        this.hashes.delete(file.path);
+      }),
+    );
+    // Another program or device may have changed the store meanwhile.
+    this.registerDomEvent(window, "focus", () => void this.library.refresh());
 
     // Before the workspace is restored, so embeds in the first notes shown are ours too.
     this.applyViewerSetting(false);
@@ -52,6 +89,44 @@ export default class TourmalinePlugin extends Plugin {
     this.places.flush();
     this.giveBack();
     tearDownPdfJs();
+    setLibraryBackend(null);
+    setHostApp(null);
+  }
+
+  /** Shows a failure as a notice (and in the console). */
+  reportError = (what: string, err: unknown) => {
+    console.error(`Tourmaline: ${what}`, err);
+    new Notice(`${what}: ${err instanceof Error ? err.message : String(err)}`);
+  };
+
+  /**
+   * Which paper a PDF is, from its bytes (read before pdf.js takes them
+   * over); null, after a notice, if the store can't be read (the PDF is then
+   * shown without annotations).
+   */
+  async identify(file: TFile, bytes: Uint8Array): Promise<Identity | null> {
+    try {
+      const { size, mtime } = file.stat;
+      const known = this.hashes.get(file.path);
+      const hash = known && known.size === size && known.mtime === mtime ? known.hash : await sha256Hex(bytes);
+      this.hashes.set(file.path, { size, mtime, hash });
+      return await this.library.identify(hash, file.path);
+    } catch (err) {
+      this.reportError(`Could not read Tourmaline's annotations for ${file.path}`, err);
+      return null;
+    }
+  }
+
+  /** Once the PDF's text is there: whether a file that joined a paper by its path is that paper (VaultLibrary.checkText). */
+  checkText = (identity: Identity, path: string, sample: string): Promise<Identity> =>
+    this.library.checkText(identity, path, sample);
+
+  async setSidebarOpen(open: boolean) {
+    this.settings.sidebarOpen = open;
+    await this.save();
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (leaf.view instanceof TourmalineView) leaf.view.renderReader();
+    }
   }
 
   async save() {
@@ -99,12 +174,13 @@ export default class TourmalinePlugin extends Plugin {
 
   private addReaderCommands() {
     for (const command of READER_COMMANDS) {
+      if (command.hidden) continue;
       this.addCommand({
         id: command.id,
         name: command.name,
         checkCallback: (checking) => {
           const reader = this.app.workspace.getActiveViewOfType(TourmalineView)?.reader;
-          if (!reader) return false;
+          if (!reader || (command.when && !command.when(reader))) return false;
           if (!checking) command.run(reader);
           return true;
         },

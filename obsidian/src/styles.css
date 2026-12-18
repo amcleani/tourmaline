@@ -65,3 +65,46 @@
   overflow: hidden;
   max-width: 100%;
 }
+
+/* Annotations (14b): the document beside the sidebar, in a tab. */
+.tourmaline-reader-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.tourmaline-document { min-height: 0; }
+.tourmaline-sidebar {
+  width: clamp(220px, 32%, 340px);
+  background: var(--background-secondary);
+}
+.tourmaline-sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: var(--size-4-1);
+}
+.tourmaline-toolbar-separator {
+  width: 1px;
+  align-self: stretch;
+  margin: var(--size-4-1) var(--size-4-1);
+  background: var(--background-modifier-border);
+}
+.tourmaline-toolbar .clickable-icon.is-active,
+.tourmaline-embed-bar .clickable-icon.is-active {
+  color: var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+.tourmaline-toolbar .clickable-icon:disabled,
+.tourmaline-embed-bar .clickable-icon:disabled { opacity: 0.4; cursor: default; }
+/* Until 14c brings the formula-previewing editor. */
+.tourmaline-note-input {
+  width: 100%;
+  min-height: 5em;
+  resize: vertical;
+  font-family: var(--font-text);
+}
+.tourmaline .note-view.markdown-rendered > :first-child { margin-top: 0; }
+.tourmaline .note-view.markdown-rendered > :last-child { margin-bottom: 0; }
+/* Dialogs (Edit categories) over the whole window, above Obsidian's own layers. */
+.tourmaline-layer { position: fixed; inset: 0; z-index: var(--layer-modal); pointer-events: none; }
+.tourmaline-layer > * { pointer-events: auto; }

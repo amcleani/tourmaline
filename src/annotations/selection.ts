@@ -144,7 +144,7 @@ export function captureSelection(range: Range, pages: readonly PageInfo[]): Capt
     if (!range.intersectsNode(page.textLayer)) continue;
     const origin = page.element.getBoundingClientRect();
     const pageRects: CssRect[] = [];
-    const walker = document.createTreeWalker(page.textLayer, NodeFilter.SHOW_TEXT);
+    const walker = page.textLayer.ownerDocument.createTreeWalker(page.textLayer, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
       if (!range.intersectsNode(node)) continue;
       const from = node === range.startContainer ? range.startOffset : 0;
@@ -154,7 +154,7 @@ export function captureSelection(range: Range, pages: readonly PageInfo[]): Capt
       const item = span ? page.itemOf.get(span) : undefined;
       if (item === undefined) continue;
 
-      const piece = document.createRange();
+      const piece = page.textLayer.ownerDocument.createRange();
       piece.setStart(node, from);
       piece.setEnd(node, to);
       for (const r of piece.getClientRects()) {

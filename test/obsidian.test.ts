@@ -6,6 +6,7 @@ import { scopeCss } from "../obsidian/scopeCss";
 import { Places } from "../obsidian/src/places";
 import { dataUrlBytes } from "../obsidian/src/dataUrl";
 import { READER_COMMANDS } from "../obsidian/src/commands";
+import { normaliseShortcut } from "../src/commands/shortcuts";
 
 describe("parseSubpath", () => {
   it("reads Obsidian's page and height", () => {
@@ -131,15 +132,17 @@ describe("Places", () => {
     const save = vi.fn();
     const places = new Places({ "a.pdf": { anchor: { page: 1, fraction: 0 }, zoom: { mode: "fit-width", zoom: 1 } } }, save);
     places.set("b.pdf", { anchor: { page: 4, fraction: 0.5 }, zoom: { mode: "custom", zoom: 1.5 } });
+    expect(save).not.toHaveBeenCalled();
+    // A rename is written at once: after a restart the file is only found by its new path.
     places.rename("a.pdf", "papers/a.pdf");
+    expect(save).toHaveBeenCalledTimes(1);
     places.delete("b.pdf");
     expect(places.toJSON()).toEqual({ "papers/a.pdf": { anchor: { page: 1, fraction: 0 }, zoom: { mode: "fit-width", zoom: 1 } } });
-    expect(save).not.toHaveBeenCalled();
     vi.advanceTimersByTime(9_000);
     places.set("c.pdf", { anchor: { page: 0, fraction: 0 }, zoom: { mode: "fit-page", zoom: 1 } });
-    expect(save).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1_000);
     expect(save).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1_000);
+    expect(save).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 
@@ -173,7 +176,13 @@ describe("READER_COMMANDS", () => {
   it("has unique ids and keys", () => {
     const ids = READER_COMMANDS.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
-    const keys = READER_COMMANDS.flatMap((c) => (c.keys ?? []).map(([mods, key]) => `${[...mods].sort().join("+")}+${key}`));
+    const scopeKeys = READER_COMMANDS.flatMap((c) =>
+      (c.scopeKeys ?? []).map(([mods, key]) => `${[...mods].sort().join("+")}+${key}`),
+    );
+    expect(new Set(scopeKeys).size).toBe(scopeKeys.length);
+    const keys = READER_COMMANDS.flatMap((c) => (c.keys ?? []).map(normaliseShortcut));
     expect(new Set(keys).size).toBe(keys.length);
+    // 1-9 belong to the categories.
+    expect(keys.filter((k) => /^[1-9]$/.test(k))).toEqual([]);
   });
 });

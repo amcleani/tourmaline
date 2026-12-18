@@ -31,12 +31,14 @@ export class Places {
     this.saveSoon();
   }
 
+  /** A file moved: written at once, since the file is found by its new path from now on (also after a restart). */
   rename(from: string, to: string) {
     const place = this.map.get(from);
     if (!place) return;
     this.map.delete(from);
     this.map.set(to, place);
     this.saveSoon();
+    this.flush();
   }
 
   delete(path: string) {

@@ -319,7 +319,7 @@ silently dropped).
 | 12 | **Highlight in focus mode** | In focus mode, H (or 1–9, or N) highlights the current line(s) or sentence without selecting text; F never changes the page ✅ |
 | 13 | **Export to a file of your choice** | An unlinked PDF's annotations export to a new `.md` chosen in a Save dialog, and the next export updates that file ✅ |
 | 14a | **Obsidian plugin: viewer**: Tourmaline's view opens `.pdf` files and `![[x.pdf]]` embeds in Obsidian | In the test vault, clicking a PDF, a link `[[x.pdf#page=5]]` and an embed `![[x.pdf#page=3]]` all show Tourmaline's viewer at the right page; turning the setting off gives Obsidian's viewer back without a restart ✅ |
-| 14b | **Obsidian plugin: annotations**: highlights, categories, area capture, undo, annotations sidebar, stored in the vault | Highlights made in a full view and in an embed survive restarting Obsidian and renaming the PDF, and appear in every open view of that PDF at once |
+| 14b | **Obsidian plugin: annotations**: highlights, categories, area capture, undo, annotations sidebar, stored in the vault | Highlights made in a full view and in an embed survive restarting Obsidian and renaming the PDF, and appear in every open view of that PDF at once ✅ |
 | 14c | **Obsidian plugin: notes and math** | A note with a preamble macro and `[[concept]]` renders as it would in an Obsidian note, the link opens the note, and the editor previews formulas in place |
 | 14d | **Shared with the desktop app** | A highlight made in Obsidian appears in the desktop app when its window regains focus, and the reverse; deleting one in either app deletes it in both |
 | 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits |
@@ -375,10 +375,12 @@ opens PDFs and PDF embeds in Tourmaline's own viewer, with highlighting,
 notes with math, export, and the same annotations as the desktop app.
 
 **Decisions**
-- *Code*: in this repo (`obsidian/`), sharing `src/`. The plugin swaps
-  `src/platform/index.ts` for an implementation on Obsidian's API (a build
-  alias), so the viewer, selection, anchoring, templates, bibliography,
-  export and focus code are reused as they are. React and pdf.js 6 are
+- *Code*: in this repo (`obsidian/`), sharing `src/`. The plugin gives
+  `src/platform/index.ts` its annotation library (`setLibraryBackend`, the
+  vault store; decided in 14b instead of swapping the whole module), and a
+  build alias swaps the few components that must differ (`NoteView`,
+  `NoteEditor`), so the viewer, selection, anchoring, templates,
+  bibliography, export and focus code are reused as they are. React and pdf.js 6 are
   bundled (pdf.js's worker inline). Obsidian's own CodeMirror 6 is
   external. Only Obsidian's API is used, no Node, so mobile can be turned
   on later.
@@ -390,13 +392,26 @@ notes with math, export, and the same annotations as the desktop app.
   never in an embed. Embeds still show highlights and can make them (the
   selection toolbar and popovers).
 - *Storage*: shared through the vault. There is one JSON file per paper
-  (work) in a hidden `.tourmaline/` folder at the vault root, holding
-  the work, its files (SHA-256, paths) and its annotations (placements per
+  (work) in a hidden `.tourmaline/` folder at the vault root
+  (`.tourmaline/works/<work id>.json`), holding the work, its files
+  (SHA-256, paths, page text hashes) and its annotations (placements per
   file, modification time, deletion as a tombstone). Area images go in
-  `.tourmaline/attachments/`. Categories and export records go there too,
-  so both apps agree. The plugin re-reads a file when its mtime changes:
-  Obsidian sends no events for hidden folders. A write re-reads first and
-  merges by annotation id.
+  `.tourmaline/attachments/<annotation id>.png`, categories in
+  `.tourmaline/categories.json`; export records go there too (14e), so
+  both apps agree. The plugin re-reads a file when its mtime changes
+  (and on window focus): Obsidian sends no events for hidden folders. A
+  write re-reads first and merges by annotation id. (Decided in 14b:)
+  a paper gets its file only with its first annotation, and its id comes
+  from its first file's SHA-256, so two devices that each annotate a new
+  paper before syncing write the same file; a PDF is known by its bytes,
+  else by a path one of its files had, and then joins that paper only if
+  the start of its text looks like it (the desktop app's check, without
+  asking: another paper gets its own); a damaged file is set aside
+  (`.damaged-<time>`) with a notice, and the PDF still opens;
+  merging uses a `modified` time of its own, so `updated` keeps meaning
+  "the user changed it" for export; reading places stay in the plugin's
+  own data, by path (they are per device, and would make every PDF opened
+  a file in the vault).
 - *Desktop sync (14d)*: the desktop app keeps SQLite as its own store and,
   for works whose PDFs are inside the chosen vault, merges with
   `.tourmaline/` on opening a paper and on window focus. For each
@@ -420,6 +435,11 @@ notes with math, export, and the same annotations as the desktop app.
   Obsidian's file suggester.
 - *Not in the plugin*: tabs and split view (Obsidian has both), write-back
   into PDFs, importing the PDF's own annotations, the updater, native menus.
+- *Pop-out windows* (found in 14b): a PDF in an Obsidian pop-out window
+  is drawn in another document, so pdf.js draws glyphs as shapes there
+  (fonts are registered in the main window's document), pages render
+  without the main window's animation frames (which stop while it is
+  covered), and the viewer uses its own element's window for selection.
 - *Testing*: `.dev-data/test-vault` opened as its own vault in Obsidian,
   with copies of a few PDFs, and the dev build linked into its
   `.obsidian/plugins/tourmaline/`. Never the Academia vault.
