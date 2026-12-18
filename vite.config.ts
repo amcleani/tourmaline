@@ -17,5 +17,7 @@ export default defineConfig({
     environment: "jsdom",
     include: ["test/**/*.test.{ts,tsx}"],
     setupFiles: ["test/setup.ts"],
+    // Obsidian gives plugins its API; the npm package has only types.
+    alias: { obsidian: decodeURIComponent(new URL("./test/stubs/obsidian.ts", import.meta.url).pathname).replace(/^\/(?=[A-Za-z]:)/, "") },
   },
 });
