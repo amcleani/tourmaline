@@ -32,7 +32,8 @@ export function ExportDialog({ presets, startWith, categories, annotations, note
   const [choices, setChoices] = useState<Choices>({ filter: initial.filter, groupBy: initial.groupBy });
   const exportRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // (Its own document's: an Obsidian pop-out window has one.)
+    const previous = (exportRef.current?.ownerDocument ?? document).activeElement as HTMLElement | null;
     exportRef.current?.focus();
     return () => previous?.focus?.();
   }, []);

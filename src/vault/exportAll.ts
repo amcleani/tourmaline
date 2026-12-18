@@ -10,9 +10,9 @@
 
 import type { Annotation, Category } from "../annotations/types";
 import { loadPdf } from "../pdf/loader";
-import { loadOutline, type OutlineNode } from "../pdf/outline";
+import { outlineForGroups, type OutlineNode } from "../pdf/outline";
 import { pdfTitle } from "../pdf/title";
-import { annotatedWorks, exportFileKey, getState, listAnnotations, readPdf, type DocumentInfo } from "../platform";
+import { annotatedWorks, exportFileKey, getState, listAnnotations, readPdf, syncStored, type DocumentInfo } from "../platform";
 import { citationVariables, type Bibliography } from "./bibliography";
 import {
   blockBasis,
@@ -28,7 +28,8 @@ import {
   type ExportSettings,
 } from "./export";
 import type { VaultSettings } from "./notes";
-import { loadExportRecord, runExport, sectionStateKey, type ExportJob, type ExportOutcome } from "./runExport";
+import { loadExportRecord, sectionStateKey } from "./exportRecords";
+import { runExport, type ExportJob, type ExportOutcome } from "./runExport";
 
 /** What changed in a paper since it was last exported. */
 export interface PaperChanges {
@@ -125,6 +126,8 @@ export async function papersToExport(
       const place = exportPlace(chosen, vault, citations, settings, doc.citekey ? entry : null);
       if (!place) return null;
       const notePath = place.path;
+      // Papers not open may have been annotated (and exported) in Obsidian since.
+      await syncStored(doc.workId);
       const record = await loadExportRecord(doc.workId, notePath);
       if (!record && (await getState(sectionStateKey(doc.workId, notePath))) === null) return null;
       const templates = templatesKey(settingsFor(settings, place));
@@ -184,12 +187,13 @@ export async function exportPapers(papers: readonly PaperToExport[], job: Export
       let own: string | null = null;
       try {
         labels = await pdf.getPageLabels().catch(() => null);
-        if (job.preset.groupBy === "section") outline = await loadOutline(pdf).catch(() => []);
+        if (job.preset.groupBy === "section") outline = await outlineForGroups(pdf);
         own = await pdfTitle(pdf);
       } finally {
         await pdf.loadingTask.destroy();
       }
       // As they are now (they may have changed since the papers were listed).
+      await syncStored(doc.workId);
       const readAt = Date.now();
       const annotations = await listAnnotations(doc.workId, doc.fileId);
       const outcome = await runExport({

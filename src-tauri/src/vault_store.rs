@@ -1,8 +1,9 @@
 //! The vault's annotation store, `<vault>/.tourmaline/`, which the Obsidian
 //! plugin keeps and this app shares (phase 14d). What its files mean and how
 //! copies are merged is the frontend's business (src/store/); here are only
-//! the file operations, on fixed names the page can't choose: a work by its
-//! id, the categories, a picture by its annotation's id. Writes are whole
+//! the file operations, on fixed names the page can't choose: a work, or what
+//! was exported of it, by its id, the categories, the export settings, a
+//! picture by its annotation's id. Writes are whole
 //! (temp file and rename), and links (symlinks, junctions) are refused, so
 //! nothing outside that folder is ever read or written.
 
@@ -15,6 +16,7 @@ use crate::error::{Error, Result};
 
 const ROOT: &str = ".tourmaline";
 const WORKS: &str = "works";
+const EXPORTS: &str = "exports";
 const ATTACHMENTS: &str = "attachments";
 /// Store files bigger than this are refused, read or written.
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
@@ -26,7 +28,10 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Entry {
     Work { id: String },
+    /// What was last exported of a work.
+    Exports { id: String },
     Categories,
+    ExportSettings,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -82,11 +87,13 @@ fn folder(vault: &Path, sub: Option<&str>, create: bool) -> Result<Option<PathBu
 /// Where an entry is (its folder created if asked to); None if its folder isn't there.
 fn entry_path(vault: &Path, entry: &Entry, create: bool) -> Result<Option<PathBuf>> {
     let (sub, name) = match entry {
-        Entry::Work { id } => {
+        Entry::Work { id } | Entry::Exports { id } => {
             check_id(id)?;
-            (Some(WORKS), format!("{id}.json"))
+            let sub = if matches!(entry, Entry::Work { .. }) { WORKS } else { EXPORTS };
+            (Some(sub), format!("{id}.json"))
         }
         Entry::Categories => (None, "categories.json".to_owned()),
+        Entry::ExportSettings => (None, "export-settings.json".to_owned()),
     };
     Ok(folder(vault, sub, create)?.map(|d| d.join(name)))
 }
@@ -135,7 +142,7 @@ pub fn list_works(vault: &Path) -> Result<Vec<WorkFile>> {
 }
 
 /// Writes an entry whole. It must be what its name says: a JSON object, a
-/// work's with the id it is stored under.
+/// work's (or its exports') with the id it is stored under.
 pub fn write(vault: &Path, entry: &Entry, text: &str) -> Result<()> {
     if text.len() as u64 > MAX_JSON_BYTES {
         return Err(Error::Message("too much to store in the vault".into()));
@@ -143,6 +150,10 @@ pub fn write(vault: &Path, entry: &Entry, text: &str) -> Result<()> {
     let json: serde_json::Value = serde_json::from_str(text).map_err(|e| Error::Message(format!("not JSON: {e}")))?;
     let fits = match entry {
         Entry::Work { id } => json.get("id").and_then(|v| v.as_str()) == Some(id),
+        Entry::Exports { id } => {
+            json.get("id").and_then(|v| v.as_str()) == Some(id) && json.get("notes").is_some_and(|n| n.is_object())
+        }
+        Entry::ExportSettings => json.get("settings").is_some_and(|s| s.is_object()),
         Entry::Categories => json.get("categories").is_some_and(|c| c.is_array()),
     };
     if !fits {
@@ -269,6 +280,29 @@ mod tests {
         assert!(v.join(format!(".tourmaline/works/{ID}.json.damaged-7")).exists());
         write(v, &work(ID), &text).unwrap();
         assert!(set_aside(v, &work(ID), 7).is_err(), "never over another");
+    }
+
+    #[test]
+    fn keeps_what_was_exported_beside_the_works() {
+        let dir = vault();
+        let v = dir.path();
+        let entry: Entry = serde_json::from_value(serde_json::json!({ "kind": "exports", "id": ID })).unwrap();
+        let settings: Entry = serde_json::from_value(serde_json::json!({ "kind": "exportSettings" })).unwrap();
+        assert_eq!(read(v, &entry).unwrap(), None);
+        assert!(write(v, &entry, &format!(r#"{{"id":"{ID}"}}"#)).is_err(), "no notes");
+        assert!(write(v, &entry, r#"{"id":"another","notes":{}}"#).is_err());
+        assert!(write(v, &Entry::Exports { id: "../works/x".into() }, r#"{"id":"../works/x","notes":{}}"#).is_err());
+        assert!(write(v, &settings, r#"{"settings":[]}"#).is_err());
+        assert!(!v.join(".tourmaline").exists());
+
+        let text = format!(r#"{{"id":"{ID}","notes":{{}}}}"#);
+        write(v, &entry, &text).unwrap();
+        write(v, &settings, r#"{"settings":{}}"#).unwrap();
+        assert_eq!(fs::read_to_string(v.join(format!(".tourmaline/exports/{ID}.json"))).unwrap(), text);
+        assert!(v.join(".tourmaline/export-settings.json").is_file());
+        assert_eq!(list_works(v).unwrap(), vec![], "not a work");
+        set_aside(v, &entry, 3).unwrap();
+        assert_eq!(read(v, &entry).unwrap(), None);
     }
 
     #[test]

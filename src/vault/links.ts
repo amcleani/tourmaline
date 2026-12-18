@@ -21,6 +21,23 @@ export function readerLink(workId: string, target: { blockId?: string; page?: nu
   return `tourmaline://open?${params}`;
 }
 
+const DOC_ID = /(tourmaline:\/\/open\?doc=)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?=&)/g;
+const OWN_LINK = /tourmaline:\/\/open\?doc=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})&hl=(hl-[0-9a-z]{6})/g;
+
+/**
+ * Text with the paper's id left out of its links. The desktop app and the
+ * Obsidian plugin have ids of their own for a paper, and either leads to
+ * the highlight (by its block id), so texts that differ only there are the
+ * same.
+ */
+export const withoutDocIds = (text: string) => text.replace(DOC_ID, "$1");
+
+/** The paper's id in a section's links to its own highlights (`blockIds`); null if it has none. */
+export function docIdIn(section: string, blockIds: { has(id: string): boolean }): string | null {
+  for (const [, doc, block] of section.matchAll(OWN_LINK)) if (blockIds.has(block)) return doc;
+  return null;
+}
+
 /** Reads a tourmaline:// link; null if it isn't one this version understands. */
 export function parseReaderLink(url: string): ReaderLink | null {
   let parsed: URL;

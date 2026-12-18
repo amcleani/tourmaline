@@ -103,3 +103,9 @@
 .tourmaline-layer > * { pointer-events: auto; }
 /* Obsidian hides completion details ("preamble, 1 argument") in its own editors. */
 .tourmaline .note-editor .cm-tooltip.cm-tooltip-autocomplete .cm-completionDetail { display: inline; }
+/* The export button's count of changes not exported yet. */
+.tourmaline-unexported {
+  margin-left: var(--size-2-1);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}

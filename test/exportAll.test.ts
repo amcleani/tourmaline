@@ -9,6 +9,7 @@ const library = new Map<string, Annotation[]>();
 const changedFiles = new Set<string>();
 vi.mock("../src/platform", () => ({
   annotatedWorks: vi.fn(async () => works),
+  syncStored: vi.fn(async () => {}),
   listAnnotations: vi.fn(async (workId: string) => library.get(workId) ?? []),
   readPdf: vi.fn(async (_path: string, fileId: string) => {
     if (changedFiles.has(fileId)) throw new Error("it has changed since Tourmaline last opened it");

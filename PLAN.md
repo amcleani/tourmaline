@@ -455,7 +455,43 @@ notes with math, export, and the same annotations as the desktop app.
   tab is active. (Decided in 14a's review.)
 - *Export*: `runExport` writes through the vault API, with the same
   managed-region rules. "Export to a file" picks a note in the vault with
-  Obsidian's file suggester.
+  Obsidian's file suggester. (Decided in 14e:)
+  - What was last written into each note is shared in
+    `.tourmaline/exports/<work id>.json` (the section's hash and the export
+    record, by the note's path; the later export wins). The desktop app
+    keeps its app state as well, and shares a record from before this when
+    the paper is opened, if the note still has what it wrote. A section is
+    Tourmaline's own if either app wrote it as it is now, so other
+    templates don't count as the user's edits; without any record, it is if
+    it says just what its highlights say.
+  - The two apps' ids for a paper stay different. Links and markers already
+    in a section keep the id they have, whichever app exports; a paper's
+    section in a chosen note is told by its highlights; and texts that
+    differ only in a link's paper id count as the same. Either id opens the
+    highlight, by its block id.
+  - Export settings are shared in `.tourmaline/export-settings.json`: the
+    later saved win, and an app where the user never changed them shares
+    nothing, so defaults never replace the user's. Settings from before
+    they were shared keep what they set where the others are defaults.
+  - The desktop app keeps export settings per vault (decided in 14e's
+    review; it had one set for all). Choosing a vault uses the settings it
+    has and never overwrites them. The settings a user had before stay with
+    the vault chosen then; a vault that has none starts with the ones last
+    saved in the app.
+  - Neither app exports with the default settings because the vault's
+    couldn't be read: it says so instead.
+  - A section keeps its markers whichever app exports to it, and as
+    whichever kind of note (literature note or chosen file).
+  - The plugin reads the bibliography named in the Citations plugin's
+    settings only if it is inside the vault; otherwise it says so, and the
+    paper can still export to a chosen note. A paper linked by hand in the
+    desktop app has its entry in the shared record once exported (or
+    opened after an export) there; before that the plugin knows only
+    matches by file link or name.
+  - The note chosen for a paper is each app's own choice. In the plugin,
+    choosing the literature note itself means exporting as usual.
+  - Exporting is a tab's (not an embed's). "Export all" stays in the desktop
+    app, which first takes in what Obsidian changed in those papers.
 - *Not in the plugin*: tabs and split view (Obsidian has both), write-back
   into PDFs, importing the PDF's own annotations, the updater, native menus.
 - *Pop-out windows* (found in 14b): a PDF in an Obsidian pop-out window

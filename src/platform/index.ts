@@ -100,6 +100,8 @@ export interface LibrarySync {
   touched(workId: string | null): void;
   /** Before a paper's annotations are used: whether sharing changed them. */
   opening(workId: string): Promise<boolean>;
+  /** Takes in what the vault has of a paper that isn't open. */
+  stored(workId: string): Promise<void>;
   flush(): Promise<void>;
 }
 let librarySync: LibrarySync | null = null;
@@ -110,6 +112,11 @@ export function setLibrarySync(sync: LibrarySync | null): void {
 /** Takes in what the vault has for a paper being opened; true if its annotations changed. */
 export async function syncOpening(workId: string): Promise<boolean> {
   return (await librarySync?.opening(workId)) ?? false;
+}
+
+/** The same for a paper that isn't open (Export all): a paper the vault doesn't have stays out of it. */
+export async function syncStored(workId: string): Promise<void> {
+  await librarySync?.stored(workId);
 }
 
 /** Writes changes not shared with the vault yet (quitting). */
@@ -354,8 +361,25 @@ export interface VaultNote {
   sha256: string;
 }
 
+/**
+ * Notes of the vault for exporting, outside the desktop app: the Obsidian
+ * plugin's, through Obsidian's API (paths relative to the vault). The same
+ * rules as the Rust commands of src-tauri/src/vault.rs.
+ */
+export interface NoteBackend {
+  readNote(path: string): Promise<VaultNote | null>;
+  writeNote(path: string, text: string, expected: string | null): Promise<void>;
+  exportImage(annotationId: string, folder: string, name: string): Promise<string>;
+  findBlockLinks(blockIds: string[], except: string): Promise<{ path: string; blockId: string }[]>;
+}
+let noteBackend: NoteBackend | null = null;
+export function setNoteBackend(b: NoteBackend | null): void {
+  noteBackend = b;
+}
+
 /** A note in the vault (path relative to it); null if there is none. */
 export async function readNote(vault: string, path: string): Promise<VaultNote | null> {
+  if (noteBackend) return noteBackend.readNote(path);
   if (!isTauri()) throw new Error("exporting to the vault needs the desktop app");
   return invoke<VaultNote | null>("read_note", { vault, path });
 }
@@ -365,12 +389,14 @@ export async function readNote(vault: string, path: string): Promise<VaultNote |
  * (`expected`: readNote's sha256, or null for a note that didn't exist).
  */
 export async function writeNote(vault: string, path: string, text: string, expected: string | null): Promise<void> {
+  if (noteBackend) return noteBackend.writeNote(path, text, expected);
   if (!isTauri()) throw new Error("exporting to the vault needs the desktop app");
   return invoke("write_note", { vault, path, text, expected });
 }
 
 /** Copies an area annotation's image into a vault folder ("" = its root); resolves to its path in the vault. */
 export async function exportImage(vault: string, annotationId: string, folder: string, name: string): Promise<string> {
+  if (noteBackend) return noteBackend.exportImage(annotationId, folder, name);
   if (!isTauri()) throw new Error("exporting to the vault needs the desktop app");
   return invoke<string>("export_image", { vault, id: annotationId, folder, name });
 }
@@ -381,21 +407,24 @@ export async function findBlockLinks(
   blockIds: string[],
   except: string,
 ): Promise<{ path: string; blockId: string }[]> {
-  if (!isTauri() || blockIds.length === 0) return [];
+  if (blockIds.length === 0) return [];
+  if (noteBackend) return noteBackend.findBlockLinks(blockIds, except);
+  if (!isTauri()) return [];
   return invoke("find_block_links", { vault, blockIds, except });
 }
 
 // ---- Annotations shared with the Obsidian plugin (phase 14d) ----------------------
 
 /** A file of the store as Rust names it: by kind and id, never by a path. */
-function storeEntry(path: string): { kind: "work"; id: string } | { kind: "categories" } {
+function storeEntry(path: string): { kind: "work" | "exports"; id: string } | { kind: "categories" | "exportSettings" } {
   if (path === ".tourmaline/categories.json") return { kind: "categories" };
-  const id = /^\.tourmaline\/works\/([0-9a-f-]+)\.json$/.exec(path)?.[1];
+  if (path === ".tourmaline/export-settings.json") return { kind: "exportSettings" };
+  const [, folder, id] = /^\.tourmaline\/(works|exports)\/([0-9a-f-]+)\.json$/.exec(path) ?? [];
   if (!id) throw new Error(`${path} isn't in the vault's annotation store`);
-  return { kind: "work", id };
+  return { kind: folder === "works" ? "work" : "exports", id };
 }
 
-/** The vault's `.tourmaline/` for VaultLibrary in the desktop app (vault_store.rs). Pictures go through exchangeAttachments. */
+/** The vault's `.tourmaline/` for VaultLibrary and ExportStore in the desktop app (vault_store.rs). Pictures go through exchangeAttachments. */
 export function vaultStoreFs(vault: string): StoreFs {
   const pictures = () => Promise.reject(new Error("pictures are copied by exchangeAttachments"));
   return {

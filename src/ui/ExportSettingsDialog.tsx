@@ -76,7 +76,8 @@ export function ExportSettingsDialog({ settings, preview, citations, categories,
   const id = useId();
   const firstRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // (Its own document's: an Obsidian pop-out window has one.)
+    const previous = (firstRef.current?.ownerDocument ?? document).activeElement as HTMLElement | null;
     firstRef.current?.focus();
     return () => previous?.focus?.();
   }, []);

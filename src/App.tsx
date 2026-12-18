@@ -17,7 +17,7 @@ import { DEFAULT_APPEARANCE, PAGE_COLOURS, THEMES, applyAppearance, cycle, parse
 import { DEFAULT_ZOOM, decodePosition, decodeSession, encodePosition, encodeSession } from "./app/session";
 import { clampZoom, nextZoom, type Anchor } from "./pdf/layout";
 import { loadPdf } from "./pdf/loader";
-import { loadOutline, type OutlineNode, type Target } from "./pdf/outline";
+import { loadOutline, outlineForGroups, PdfClosedError, whileOpen, type OutlineNode, type Target } from "./pdf/outline";
 import {
   PdfViewer,
   type LinkSpot,
@@ -73,17 +73,13 @@ import { useReferences, type Spot } from "./nav/useReferences";
 import { citationVariables } from "./vault/bibliography";
 import { parseReaderLink, readerLink } from "./vault/links";
 import {
-  DEFAULT_EXPORT_SETTINGS,
   NoteFormatError,
   defaultPreset,
   exportPlace,
   exportTitle,
   highlightTemplateFor,
   isChosen,
-  parseExportSettings,
   type ExportPreset,
-  type ExportSettings,
-  type ExportStatus,
   type SectionInput,
 } from "./vault/export";
 import { useVaultIndex } from "./vault/useVaultIndex";
@@ -91,9 +87,11 @@ import { useExportFile } from "./vault/useExportFile";
 import { setWikilinkContext, wikilinkUrl, type Wikilink } from "./notes/wikilinks";
 import { noteWikilinks } from "./notes/markdown";
 import { literatureNotePath, obsidianUrl, renderHighlight } from "./vault/notes";
-import { runExport, type ExportQuestion } from "./vault/runExport";
+import { runExport, shareExport, type ExportQuestion } from "./vault/runExport";
+import { exportNotice, unexportedSummary } from "./vault/exportMessages";
+import { useExportSettings } from "./vault/useExportSettings";
 import { useExportStatus } from "./vault/useExportStatus";
-import { ExportPreviewDialog } from "./ui/ExportPreviewDialog";
+import { ExportQuestionDialog } from "./ui/ExportQuestionDialog";
 import { ExportAllDialog } from "./ui/ExportAllDialog";
 import { exportPapers, papersToExport, summarise, type PaperToExport } from "./vault/exportAll";
 import { useVaultSync } from "./store/useVaultSync";
@@ -105,7 +103,6 @@ import { AboutDialog } from "./ui/AboutDialog";
 import { AnnotationsPanel } from "./ui/AnnotationsPanel";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
 import { CommandPalette } from "./ui/CommandPalette";
-import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ContextMenu } from "./ui/ContextMenu";
 import { EntryPicker } from "./ui/EntryPicker";
 import { ExportSettingsDialog } from "./ui/ExportSettingsDialog";
@@ -149,19 +146,6 @@ interface Tab {
   citekey: string | null;
   /** An entry this paper must not be matched to again. */
   citekeyDeclined: string | null;
-}
-
-/** "2 new, 1 changed, 1 deleted". */
-function unexportedSummary(u: ExportStatus): string {
-  const of = (status: string) => [...u.byId.values()].filter((v) => v === status).length;
-  return [
-    [of("new"), "new"],
-    [of("changed"), "changed"],
-    [u.deleted.length, "deleted"],
-  ]
-    .filter(([n]) => n)
-    .map(([n, what]) => `${n} ${what}`)
-    .join(", ");
 }
 
 type Dialog =
@@ -1015,12 +999,7 @@ export function App() {
 
   // ---- Exporting to the vault ----------------------------------------------------
 
-  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
-  useEffect(() => {
-    getState("export.settings")
-      .then((json) => setExportSettings(parseExportSettings(json)))
-      .catch((e) => console.error("Could not load the export settings", e));
-  }, []);
+  const { settings: exportSettings, problem: exportSettingsProblem, save: saveExportSettings } = useExportSettings(vault, reportMath);
 
   // Where the open paper exports (phase 13): the file chosen for it
   // (Export › Export to a file…), else its literature note.
@@ -1045,11 +1024,13 @@ export function App() {
   }, [vaultSettings, linkFrom]);
 
   /** A question asked during an export, answered through `resolve`. */
-  const [question, setQuestion] = useState<{ q: ExportQuestion; resolve: (yes: boolean) => void } | null>(null);
+  const [question, setQuestion] = useState<{ id: number; q: ExportQuestion; resolve: (yes: boolean) => void } | null>(null);
+  const questions = useRef(0);
   const ask = useCallback(
     (q: ExportQuestion) =>
       new Promise<boolean>((resolve) =>
         setQuestion({
+          id: ++questions.current,
           q,
           resolve: (yes) => {
             setQuestion(null);
@@ -1089,14 +1070,31 @@ export function App() {
     [activeTab, activeWork, notes.loaded, notes.annotations, categories, bibliography, activePlace],
   );
   const unexported = useExportStatus(exportTarget, statusInput, exportSettings, exportsDone);
+  // Exports done in Obsidian meanwhile, and ones of this app it doesn't know of yet.
+  useEffect(() => {
+    const onFocus = () => setExportsDone((n) => n + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  useEffect(() => {
+    if (!vault || !activeWork || !activePlace || !statusInput) return;
+    const blocks = new Set(statusInput.annotations.map((a) => a.blockId));
+    shareExport(vault, activeWork, activePlace, statusInput.entry, blocks).catch((e) => console.warn("Could not share what was exported", e));
+    // Once per paper and place (its annotations loaded), not at every change of them.
+  }, [vault, activeWork, activePlace, statusInput !== null]);
 
   const exporting = useRef(false);
+  /** Whether the export settings have been read; says why not (exporting with, or saving over, others would lose the user's). */
+  const exportSettingsKnown = () => {
+    if (exportSettingsProblem !== null) setError(exportSettingsProblem);
+    return exportSettingsProblem === null;
+  };
   /** The preset the export prompt starts from, and whether it previews first (Export › Preview export). */
   const [exportStart, setExportStart] = useState<{ preset: string; preview: boolean } | null>(null);
   /** Export to Obsidian: asks which annotations this time, starting from a preset (the default unless given). */
   const requestExport = (presetId: string = defaultPreset(exportSettings).id, preview = false) => {
     const tab = latest.current.activeTab;
-    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current) return;
+    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current || !exportSettingsKnown()) return;
     setExportStart({ preset: presetId, preview });
     setDialog("export");
   };
@@ -1121,10 +1119,10 @@ export function App() {
       }
       const readAt = Date.now();
       const annotations = now.notes.current().filter((a) => a.workId === tab.workId);
-      // Grouping by section needs the outline: wait for it if it is still loading.
+      // Grouping by section needs the outline: wait for it if it is still loading, and make sure if there seems to be none.
       let outline = now.outline;
-      if (preset.groupBy === "section" && outline === null && now.activeTab.pdf) {
-        outline = await loadOutline(now.activeTab.pdf).catch(() => []);
+      if (preset.groupBy === "section" && !outline?.length && now.activeTab.pdf) {
+        outline = await outlineForGroups(now.activeTab.pdf);
       }
       const input = { ...sectionInput(now.activeTab, annotations, outline), plainImages: place.kind === "file" };
       const result = await runExport({
@@ -1133,7 +1131,7 @@ export function App() {
         settings: exportSettings,
         preset,
         place,
-        title: exportTitle(input.entry, now.activeTab.pdf ? await pdfTitle(now.activeTab.pdf) : null, now.activeTab.name),
+        title: exportTitle(input.entry, now.activeTab.pdf ? await whileOpen(now.activeTab.pdf, pdfTitle(now.activeTab.pdf)) : null, now.activeTab.name),
         only: opts.only,
         preview: opts.preview || !!opts.only,
         workId: tab.workId,
@@ -1142,19 +1140,17 @@ export function App() {
         readAt,
       });
       if (result.status !== "cancelled") setExportsDone((n) => n + 1);
-      const what = opts.only
-        ? result.count === 1
-          ? "1 selected annotation"
-          : `${result.count} selected annotations`
-        : (result.count === result.total ? "" : `${result.count} of `) +
-          (result.total === 1 ? "1 annotation" : `${result.total} annotations`) +
-          (named && exportSettings.presets.length > 1 ? ` (${preset.name})` : "") +
-          (preset.groupBy === "section" && !outline?.length ? ", not grouped: the PDF has no outline" : "");
-      if (result.status === "written") setNotice(`Exported ${what} to ${result.created ? `a new ${isChosen(place) ? "file" : "note"}, ` : ""}${result.path}`);
-      else if (result.status === "unchanged") setNotice(`${result.path} is up to date`);
-      else setNotice("Nothing was exported");
+      setNotice(
+        exportNotice(result, place, {
+          preset,
+          named: named && exportSettings.presets.length > 1,
+          selected: !!opts.only,
+          noOutline: !outline?.length,
+        }),
+      );
     } catch (e) {
       if (e instanceof NoteFormatError) setError(`Could not export to the note: ${e.message}.`);
+      else if (e instanceof PdfClosedError) setNotice("Nothing was exported: the PDF was closed.");
       else reportError(place.kind === "file" ? "Could not export to the file" : "Could not export to the vault", e);
     } finally {
       exporting.current = false;
@@ -1208,7 +1204,7 @@ export function App() {
   const exportSelected = () => {
     const tab = latest.current.activeTab;
     const ids = latest.current.selection;
-    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current || ids.size === 0) return;
+    if (!tab?.workId || tab.pendingVersion || !latest.current.activePlace || exporting.current || ids.size === 0 || !exportSettingsKnown()) return;
     void exportToVault(defaultPreset(exportSettings), false, { only: ids });
   };
 
@@ -1218,7 +1214,7 @@ export function App() {
    */
   const exportToFile = async () => {
     const tab = latest.current.activeTab;
-    if (!tab?.workId || tab.pendingVersion || exporting.current) return;
+    if (!tab?.workId || tab.pendingVersion || exporting.current || !exportSettingsKnown()) return;
     try {
       const entry = sectionInput(tab, [], null).entry;
       const title = exportTitle(entry, tab.pdf ? await pdfTitle(tab.pdf) : null, tab.name);
@@ -1695,6 +1691,7 @@ export function App() {
     forgetFile,
     activePlace,
     requestExport,
+    exportSettingsKnown,
     exportSelected,
     selection,
     outline,
@@ -1735,6 +1732,7 @@ export function App() {
     forgetFile,
     activePlace,
     requestExport,
+    exportSettingsKnown,
     exportSelected,
     selection,
     outline,
@@ -1946,12 +1944,12 @@ export function App() {
       exportToFile: () => void latest.current.exportToFile(),
       forgetExportFile: () => void latest.current.forgetFile(),
       previewExport: () => latest.current.requestExport(undefined, true),
-      exportAllChanged: () => setDialog("exportAll"),
+      exportAllChanged: () => latest.current.exportSettingsKnown() && setDialog("exportAll"),
       stopExportAll: () => {
         stopRun.current = true;
         setNotice("Stopping after this paper…");
       },
-      exportSettings: () => setDialog("exportSettings"),
+      exportSettings: () => latest.current.exportSettingsKnown() && setDialog("exportSettings"),
       goBack: () => latest.current.travel("back"),
       toggleSplit: () => latest.current.toggleSplit(),
       switchPane: () => {
@@ -2631,51 +2629,14 @@ export function App() {
             categories={liveCategories}
             onSave={(next) => {
               setDialog(null);
-              setExportSettings(next);
-              void setState("export.settings", JSON.stringify(next)).catch((e) => reportError("Could not save the export settings", e));
+              saveExportSettings(next).catch((e) => reportError("Could not save the export settings", e));
             }}
             onCancel={() => setDialog(null)}
           />
         )}
-        {question?.q.kind === "edited" && (
-          <ConfirmDialog
-            title="Replace your edits?"
-            confirmLabel="Replace"
-            danger
-            onConfirm={() => question.resolve(true)}
-            onCancel={() => question.resolve(false)}
-            extra={stopButton}
-          >
-            {question.q.blocks ? (
-              <p>
-                {question.q.blocks.length === 1 ? "A highlight you are exporting was" : `${question.q.blocks.length} of the highlights you are exporting were`}{" "}
-                edited in <code>{question.q.path}</code> since Tourmaline last wrote{" "}
-                {question.q.blocks.length === 1 ? "it" : "them"}. Exporting replaces{" "}
-                {question.q.blocks.length === 1 ? "it" : "them"} with how {question.q.blocks.length === 1 ? "it is" : "they are"} in Tourmaline; the rest of
-                the section stays as it is.
-              </p>
-            ) : (
-              <p>
-                The Tourmaline section of <code>{question.q.path}</code> has been edited since Tourmaline last wrote it.
-                Exporting replaces the whole section with the annotations as they are in Tourmaline.
-              </p>
-            )}
-            <p className="muted">
-              The section is everything between <code>%% tourmaline:begin %%</code> and <code>%% tourmaline:end %%</code>;
-              the rest of the note is never changed. To keep what you wrote there, cancel and move it out of the section
-              first.
-            </p>
-          </ConfirmDialog>
-        )}
-        {question?.q.kind === "preview" && (
-          <ExportPreviewDialog
-            plan={question.q.plan}
-            path={question.q.path}
-            selected={question.q.selected}
-            onExport={() => question.resolve(true)}
-            onCancel={() => question.resolve(false)}
-            extra={stopButton}
-          />
+        {question && (
+          // A key per question: each takes focus anew.
+          <ExportQuestionDialog key={question.id} question={question.q} onAnswer={question.resolve} extra={stopButton} />
         )}
         {dialog === "entry" && bibliography && activeTab && (
           <EntryPicker

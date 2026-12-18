@@ -89,6 +89,36 @@ export const READER_COMMANDS: readonly ReaderCommand[] = [
     hidden: true,
   },
   { id: "toggle-annotations", name: "Show or hide annotations", run: (r) => r.toggleSidebar(), tabOnly: true },
+  {
+    id: "export",
+    name: "Export annotations…",
+    run: (r) => r.exports.start(),
+    when: (r) => r.exports.state().ready,
+    keys: ["Mod+Shift+X"],
+    tabOnly: true,
+  },
+  {
+    id: "export-selected",
+    name: "Export selected annotations",
+    run: (r) => r.exports.selected(),
+    when: (r) => r.exports.state().ready && r.exports.state().hasSelection,
+    tabOnly: true,
+  },
+  {
+    id: "export-to-file",
+    name: "Export to a file…",
+    run: (r) => void r.exports.toFile(),
+    when: (r) => r.exports.state().ready,
+    tabOnly: true,
+  },
+  {
+    id: "forget-export-file",
+    name: "Export to the literature note again",
+    run: (r) => r.exports.forgetFile(),
+    when: (r) => r.exports.state().hasFile,
+    tabOnly: true,
+  },
+  { id: "export-settings", name: "Export settings…", run: (r) => r.exports.settings(), tabOnly: true },
   { id: "edit-categories", name: "Edit categories…", run: (r) => r.annotations.editCategories() },
 ];
 

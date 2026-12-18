@@ -6,14 +6,15 @@
 // link to (decision 3); writes nothing if the user says no, and nothing if
 // the note would not change.
 
-import { exportImage, exportImageBeside, findBlockLinks, getState, readExportFile, readNote, setState, writeExportFile, writeNote } from "../platform";
-import { sha256Hex } from "../util/hash";
+import { exportImage, exportImageBeside, findBlockLinks, readExportFile, readNote, writeExportFile, writeNote } from "../platform";
 import {
   attachmentFolder,
   blockBasis,
+  blockIds,
   blockSnippet,
   blockText,
   DEFAULT_PRESET,
+  EVERYTHING,
   exportable,
   exportNotePath,
   isChosen,
@@ -28,18 +29,21 @@ import {
   NoteFormatError,
   noteSettings,
   paperRegion,
-  parseExportRecord,
+  recordTime,
   renderAnnotation,
   renderSection,
+  sameText,
   sectionBlocks,
+  sectionOf,
   templatesKey,
   type ExportPlace,
   type ExportPreset,
   type ExportRecord,
   type ExportSettings,
   type SectionInput,
-  type SectionOf,
 } from "./export";
+import { lastExports, rememberExport, sectionHash, shareOwnExport } from "./exportRecords";
+import { docIdIn } from "./links";
 import type { VaultSettings } from "./notes";
 import { renderTemplate } from "./templates";
 
@@ -102,17 +106,6 @@ export interface ExportOutcome {
   created: boolean;
 }
 
-/** What Tourmaline last wrote into a paper's section of a note: to tell the user's edits from its own. */
-export const sectionStateKey = (workId: string, path: string) => `export.section:${workId}:${path}`;
-/** The same, block by block (ExportRecord): the sidebar's status and Export selected. */
-export const recordKey = (workId: string, path: string) => `export.blocks:${workId}:${path}`;
-
-export async function loadExportRecord(workId: string, path: string): Promise<ExportRecord | null> {
-  return parseExportRecord(await getState(recordKey(workId, path)));
-}
-
-const sectionHash = async (body: string) => sha256Hex(new TextEncoder().encode(normaliseSection(body)));
-
 /** Reading and writing the note at a place. */
 function noteAt(job: ExportJob, place: ExportPlace) {
   const { vault, workId } = job;
@@ -137,18 +130,23 @@ function noteAt(job: ExportJob, place: ExportPlace) {
 
 export async function runExport(job: ExportJob): Promise<ExportOutcome> {
   const readAt = job.readAt ?? Date.now();
-  const { input } = job;
   const place: ExportPlace = job.place ?? literatureNote(job);
   const settings = settingsFor(job.settings, place);
   const path = place.path;
   const at = noteAt(job, place);
   const note = await at.read();
-  const record = await loadExportRecord(job.workId, path);
-  const oldHash = await getState(sectionStateKey(job.workId, path));
-  // A chosen file may hold several papers' sections, each marked with its
-  // work id; one this paper wrote there before sections had ids is adopted.
-  const of: SectionOf = isChosen(place) ? { id: job.workId, adoptPlain: record !== null || oldHash !== null } : {};
+  // What this app and the other (the desktop app, the Obsidian plugin) last wrote there.
+  const exports = await lastExports(job.workId, path);
+  const own = new Set([...job.input.annotations.map((a) => a.blockId), ...exports.flatMap((e) => Object.keys(e.record?.blocks ?? {}))]);
+  // A chosen file may hold several papers' sections, each marked with its work id.
+  const of = sectionOf(note?.text ?? "", place, job.workId, own, exports.length > 0);
   const previous = note === null ? null : (paperRegion(note.text, of)?.body ?? null);
+  // The links keep the paper's id they have, whichever app wrote them.
+  const input: SectionInput = { ...job.input, linkId: (previous !== null && docIdIn(previous, own)) || undefined };
+  const previousHash = previous === null ? null : await sectionHash(previous);
+  // The section is Tourmaline's own if either app wrote it as it is now.
+  const ours = exports.find((e) => previousHash !== null && e.hash === previousHash);
+  const record = (ours ?? exports.find((e) => e.record))?.record ?? null;
   const known = record?.blocks ?? {};
   // Each annotation's text, rendered once for the section and the record.
   const rendered = new Map<string, string>();
@@ -208,7 +206,7 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
     created: note === null,
   });
 
-  const sectionWasOurs = previous !== null && oldHash === (await sectionHash(previous));
+  const sectionWasOurs = ours !== undefined || (exports.length === 0 && previous !== null && isAsRendered(previous, settings, input, job.preset));
   const remember = async () => {
     const blocks = Object.fromEntries(written.map((a) => [a.blockId, render(a)]));
     const basis = Object.fromEntries(written.map((a) => [a.blockId, blockBasis(a, input.categories)]));
@@ -224,9 +222,10 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
           ...(!record || record.seen ? { seen: { ...record?.seen, ...seen(written) } } : {}),
         }
       : { exportedAt: readAt, blocks, basis, templates: templatesKey(settings), seen: seen(input.annotations) };
+    next.at = Math.max(Date.now(), ...exports.map((e) => (e.record ? recordTime(e.record) + 1 : 0)));
     // After Export selected, the section is still the user's edit if it was one.
-    if (!selected || previous === null || sectionWasOurs) await setState(sectionStateKey(job.workId, path), await sectionHash(body));
-    await setState(recordKey(job.workId, path), JSON.stringify(next));
+    const hash = !selected || previous === null || sectionWasOurs ? await sectionHash(body) : (exports[0]?.hash ?? null);
+    await rememberExport(job.workId, path, hash, next, citekeyOf(input));
   };
 
   const unchanged = previous !== null && normaliseSection(previous) === normaliseSection(body);
@@ -272,6 +271,34 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
 function literatureNote(job: ExportJob): ExportPlace {
   if (!job.vaultSettings) throw new Error("no Obsidian vault is chosen");
   return { kind: "vault", path: exportNotePath(job.vaultSettings.citations, job.settings, job.input.entry), chosen: false };
+}
+
+/** The entry the paper is exported under, if any. */
+const citekeyOf = ({ entry }: SectionInput) => (typeof entry.citekey === "string" && entry.citekey) || null;
+
+/**
+ * Whether a section nothing is known about (exported elsewhere, and the
+ * vault's records didn't come along) says just what the annotations in it
+ * say: then it isn't the user's edit, and replacing it loses nothing.
+ */
+function isAsRendered(section: string, settings: ExportSettings, input: SectionInput, preset: ExportPreset): boolean {
+  const there = blockIds(section);
+  const annotations = input.annotations.filter((a) => there.has(a.blockId));
+  return [preset.groupBy, "none" as const].some((groupBy) =>
+    sameText(section, renderSection(settings, { ...input, annotations }, { filter: EVERYTHING, groupBy })),
+  );
+}
+
+/**
+ * Lets the Obsidian plugin know of an export only this app remembers
+ * (exportRecords.ts). `place` is a note in the vault.
+ */
+export async function shareExport(vault: string, workId: string, place: ExportPlace, entry: Record<string, unknown>, blocks: ReadonlySet<string>): Promise<void> {
+  if (place.kind !== "vault") return;
+  const note = await readNote(vault, place.path);
+  if (!note) return;
+  const section = paperRegion(note.text, sectionOf(note.text, place, workId, blocks, true));
+  if (section) await shareOwnExport(workId, place.path, section.body, typeof entry.citekey === "string" ? entry.citekey || null : null);
 }
 
 /** The default preset's grouping (where Export selected puts new highlights). */

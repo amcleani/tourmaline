@@ -1,8 +1,12 @@
 import { Notice, Plugin, PluginSettingTab, Setting, TFile, type App, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { AnnotationHistory } from "../../src/annotations/useAnnotations";
-import { setLibraryBackend } from "../../src/platform";
+import { setLibraryBackend, setNoteBackend } from "../../src/platform";
+import { ExportStore } from "../../src/store/exportStore";
 import { sha256Hex } from "../../src/util/hash";
+import { pluginExports, setSharedExports } from "../../src/vault/exportRecords";
 import { TourmalineEmbed } from "./embed";
+import { Exporting } from "./export/exporting";
+import { noteBackend } from "./export/noteBackend";
 import { setHostApp } from "./host";
 import { setPreamble } from "./math/engine";
 import { readVaultPreamble } from "./math/vaultPreamble";
@@ -30,6 +34,8 @@ const DEFAULT_SETTINGS: Settings = { replaceViewer: true, sidebarOpen: true };
 interface Data {
   settings?: Partial<Settings>;
   places?: Record<string, ReaderPlace>;
+  /** The notes chosen to export papers to, by work id. */
+  exportFiles?: Record<string, string>;
 }
 
 /** Obsidian's own view type for PDFs. */
@@ -40,6 +46,8 @@ export default class TourmalinePlugin extends Plugin {
   places!: Places;
   /** Annotations and categories, kept in the vault's `.tourmaline/` folder. */
   library!: VaultLibrary;
+  /** Exporting annotations into the vault's notes. */
+  exporting!: Exporting;
   /** Undo history shared by every view of a paper (its tab and its embeds). */
   readonly history = new AnnotationHistory();
   /** Each PDF's SHA-256 by path, with the size and time it was read at: notes re-render embeds often. */
@@ -53,11 +61,17 @@ export default class TourmalinePlugin extends Plugin {
     this.places = new Places(data.places, () => void this.save());
     setUpPdfJs();
     setHostApp(this.app);
-    this.library = new VaultLibrary(adapterFs(this.app.vault.adapter), Date.now, (message) => {
+    const fs = adapterFs(this.app.vault.adapter);
+    const warn = (message: string) => {
       console.warn(`Tourmaline: ${message}`);
       new Notice(`Tourmaline: ${message}`, 0);
-    });
+    };
+    this.library = new VaultLibrary(fs, Date.now, warn);
     setLibraryBackend(this.library);
+    const exports = new ExportStore(fs, Date.now, warn);
+    this.exporting = new Exporting(this.app, exports, data.exportFiles, () => void this.save());
+    setSharedExports(pluginExports(exports));
+    setNoteBackend(noteBackend(this.app));
 
     this.registerView(VIEW_TYPE, (leaf) => new TourmalineView(leaf, this));
     this.addSettingTab(new TourmalineSettingTab(this.app, this));
@@ -68,6 +82,7 @@ export default class TourmalinePlugin extends Plugin {
         const hash = this.hashes.get(oldPath);
         this.hashes.delete(oldPath);
         if (hash) this.hashes.set(file.path, hash);
+        this.exporting.renamed(oldPath, file.path).catch((err) => this.reportError(`Could not record that ${oldPath} moved`, err));
         if (file instanceof TFile && file.extension === "pdf") {
           this.library.rename(oldPath, file.path).catch((err) => this.reportError(`Could not record that ${oldPath} moved`, err));
         }
@@ -82,10 +97,16 @@ export default class TourmalinePlugin extends Plugin {
     // Another program or device may have changed the store, or the preamble, meanwhile.
     this.registerDomEvent(window, "focus", () => {
       this.refreshLibrary();
+      this.exporting.look();
       void this.readPreamble();
     });
     this.registerEvent(
-      this.app.workspace.on("window-open", (_win, popout) => this.registerDomEvent(popout, "focus", () => this.refreshLibrary())),
+      this.app.workspace.on("window-open", (_win, popout) =>
+        this.registerDomEvent(popout, "focus", () => {
+          this.refreshLibrary();
+          this.exporting.look();
+        }),
+      ),
     );
     this.register(() => window.clearTimeout(this.secondLook));
     void this.readPreamble();
@@ -100,6 +121,8 @@ export default class TourmalinePlugin extends Plugin {
     this.giveBack();
     tearDownPdfJs();
     setLibraryBackend(null);
+    setNoteBackend(null);
+    setSharedExports(null);
     setHostApp(null);
   }
 
@@ -162,7 +185,7 @@ export default class TourmalinePlugin extends Plugin {
   }
 
   async save() {
-    const data: Data = { settings: this.settings, places: this.places.toJSON() };
+    const data: Data = { settings: this.settings, places: this.places.toJSON(), exportFiles: { ...this.exporting.state().files } };
     await this.saveData(data);
   }
 

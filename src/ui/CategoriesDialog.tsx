@@ -30,7 +30,8 @@ export function CategoriesDialog({ categories, onSave, onClose }: Props) {
   const firstRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // (Its own document's: an Obsidian pop-out window has one.)
+    const previous = (firstRef.current?.ownerDocument ?? document).activeElement as HTMLElement | null;
     firstRef.current?.focus();
     return () => previous?.focus?.();
   }, []);

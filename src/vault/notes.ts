@@ -58,10 +58,12 @@ export interface HighlightInput {
   entry?: Record<string, unknown>;
   /** The PDF's file name, for {{pdfLink}}. */
   fileName?: string;
+  /** The paper's id in {{readerLink}}, if not this app's own (SectionInput.linkId). */
+  linkId?: string;
 }
 
 /** Everything a highlight template can use: the paper's fields, then the highlight's. */
-export function highlightVariables({ annotation: a, category, pageLabel, entry, fileName }: HighlightInput): Record<string, unknown> {
+export function highlightVariables({ annotation: a, category, pageLabel, entry, fileName, linkId }: HighlightInput): Record<string, unknown> {
   const page = a.placement && a.placement.status !== "orphan" ? a.placement.page : null;
   const pdfRef = page === null ? null : a.placement?.pdfRef;
   return {
@@ -78,7 +80,7 @@ export function highlightVariables({ annotation: a, category, pageLabel, entry, 
     },
     colour: a.colour ?? category?.colour ?? "",
     blockId: a.blockId,
-    readerLink: readerLink(a.workId, { blockId: a.blockId }),
+    readerLink: readerLink(linkId ?? a.workId, { blockId: a.blockId }),
     // Opens Obsidian's own PDF viewer at the annotation; needs it to be in the
     // file (imported from it, or saved into it).
     pdfLink: pdfRef && fileName ? `[[${fileName}#page=${page! + 1}&annotation=${pdfRef}]]` : "",

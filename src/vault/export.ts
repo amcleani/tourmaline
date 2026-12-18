@@ -12,6 +12,7 @@
 import type { Annotation, Category } from "../annotations/types";
 import type { OutlineNode } from "../pdf/outline";
 import { DEFAULT_HIGHLIGHT_TEMPLATE, highlightVariables, literatureNotePath, type VaultSettings } from "./notes";
+import { withoutDocIds } from "./links";
 import { renderTemplate } from "./templates";
 
 export const REGION_BEGIN = "%% tourmaline:begin %%";
@@ -288,6 +289,12 @@ export interface SectionInput {
   outline?: readonly OutlineNode[] | null;
   /** Area images as plain Markdown links beside the file (a file outside the vault), not Obsidian embeds. */
   plainImages?: boolean;
+  /**
+   * The paper's id in links to its highlights, when the section already has
+   * one that isn't this app's (the plugin and the desktop app each have
+   * their own): kept, so exporting from the other app changes no link.
+   */
+  linkId?: string;
 }
 
 const isPlaced = (a: Annotation) => !!a.placement && a.placement.status !== "orphan";
@@ -414,6 +421,7 @@ function highlightBlock(s: BlockSettings, input: SectionInput, a: Annotation) {
     pageLabel: isPlaced(a) ? input.pageLabel(a.placement!.page) : "?",
     entry: input.entry,
     fileName: input.fileName,
+    linkId: input.linkId,
   });
   if (a.kind === "area" && a.imagePath) vars.image = input.plainImages ? `![](${imageFileName(a)})` : `![[${imageFileName(a)}]]`;
   return { ...vars, markdown: renderTemplate(highlightTemplateFor(s, a.categoryId), vars) };
@@ -536,6 +544,49 @@ export function paperRegion(text: string, of: SectionOf = {}): Region | null {
   return findRegion(text, of.id) ?? (of.adoptPlain ? findRegion(text) : null);
 }
 
+/**
+ * The id in a paper's markers in a note: its own, or the one another app
+ * wrote its section with (each has its own id for a paper), told by the
+ * paper's highlights in it (`blocks`); null if none is the paper's.
+ */
+function sectionIdIn(text: string, workId: string, blocks: { has(id: string): boolean }): string | null {
+  const ids = proseLines(text).flatMap((l) => /^%% tourmaline:begin (\S+) %%$/.exec(l.text.trim())?.[1] ?? []);
+  if (ids.includes(workId)) return workId;
+  const holdsOwn = (id: string) => {
+    try {
+      return [...blockIds(findRegion(text, id)?.body ?? "")].some((b) => blocks.has(b));
+    } catch {
+      return false; // Another paper's, with muddled markers.
+    }
+  };
+  return ids.find(holdsOwn) ?? null;
+}
+
+/**
+ * Which section of the note at a place is the paper's. The two apps may
+ * take one note for different things (the literature note in one, a file the
+ * user chose in the other), so a section already there keeps its markers,
+ * plain or with an id, if it holds the paper's highlights (`blocks`);
+ * otherwise a second one would be added and the first never updated again.
+ * `wrote`: the paper was exported there before.
+ */
+export function sectionOf(
+  text: string,
+  place: ExportPlace,
+  workId: string,
+  blocks: { has(id: string): boolean },
+  wrote: boolean,
+): SectionOf {
+  const id = sectionIdIn(text, workId, blocks);
+  // Outside the vault there are no literature notes: a section from before they had ids gets one.
+  if (place.kind === "file") return { id: id ?? workId, adoptPlain: wrote };
+  if (!place.chosen) return id === null || findRegion(text) ? {} : { id };
+  if (id !== null) return { id };
+  const plain = blockIds(findRegion(text)?.body ?? "");
+  const own = plain.size ? [...plain].some((b) => blocks.has(b)) : wrote && findRegion(text) !== null;
+  return own ? {} : { id: workId };
+}
+
 /** The `^hl-…` block ids in some markdown. */
 export function blockIds(markdown: string): Set<string> {
   return new Set([...markdown.matchAll(/\^(hl-[0-9a-z]{6})\s*$/gm)].map((m) => m[1]));
@@ -549,6 +600,9 @@ export const normaliseSection = (body: string) =>
     .map((l) => l.trimEnd())
     .join("\n")
     .trim();
+
+/** Whether two section texts say the same (the paper's id in links aside: see withoutDocIds). */
+export const sameText = (a: string, b: string) => a === b || withoutDocIds(normaliseSection(a)) === withoutDocIds(normaliseSection(b));
 
 const regionText = (body: string, id?: string) => {
   const { begin, end } = markers(id);
@@ -636,7 +690,12 @@ export interface ExportRecord {
    * it (phase 14d). Missing in older records.
    */
   seen?: Record<string, number>;
+  /** When it was written (Unix ms): of two apps' records for a note, the later counts. */
+  at?: number;
 }
+
+/** When a record was written; from before `at` was kept, when its annotations were read. */
+export const recordTime = (r: ExportRecord): number => r.at ?? Math.max(r.exportedAt, ...Object.values(r.writtenAt ?? {}));
 
 /** Made, or come from another program, since the last whole export, and not in the note. */
 export const isNewSince = (record: ExportRecord, a: Annotation): boolean =>
@@ -677,19 +736,24 @@ const numbersOf = (v: object) =>
 
 export function parseExportRecord(json: string | null): ExportRecord | null {
   try {
-    const v: unknown = json ? JSON.parse(json) : null;
-    if (!v || typeof v !== "object") return null;
-    const r = v as Record<string, unknown>;
-    if (typeof r.exportedAt !== "number" || !r.blocks || typeof r.blocks !== "object") return null;
-    const record: ExportRecord = { exportedAt: r.exportedAt, blocks: stringsOf(r.blocks) };
-    if (r.writtenAt && typeof r.writtenAt === "object") record.writtenAt = numbersOf(r.writtenAt);
-    if (r.seen && typeof r.seen === "object") record.seen = numbersOf(r.seen);
-    if (r.basis && typeof r.basis === "object") record.basis = stringsOf(r.basis);
-    if (typeof r.templates === "string") record.templates = r.templates;
-    return record;
+    return readExportRecord(json ? JSON.parse(json) : null);
   } catch {
     return null;
   }
+}
+
+/** A record from parsed JSON (app state, or the vault's: whatever has the wrong type is left out); null if it isn't one. */
+export function readExportRecord(v: unknown): ExportRecord | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  if (!Number.isSafeInteger(r.exportedAt) || !r.blocks || typeof r.blocks !== "object") return null;
+  const record: ExportRecord = { exportedAt: r.exportedAt as number, blocks: stringsOf(r.blocks) };
+  if (r.writtenAt && typeof r.writtenAt === "object") record.writtenAt = numbersOf(r.writtenAt);
+  if (r.seen && typeof r.seen === "object") record.seen = numbersOf(r.seen);
+  if (r.basis && typeof r.basis === "object") record.basis = stringsOf(r.basis);
+  if (typeof r.templates === "string") record.templates = r.templates;
+  if (Number.isSafeInteger(r.at)) record.at = r.at as number;
+  return record;
 }
 
 export type BlockStatus = "new" | "changed";
@@ -721,7 +785,7 @@ export function exportStatus(record: ExportRecord, annotations: readonly Annotat
     } catch {
       now = null; // A broken template: exporting will say so.
     }
-    if (now !== null && now !== before) byId.set(a.id, "changed");
+    if (now !== null && !sameText(now, before)) byId.set(a.id, "changed");
   }
   const deleted = Object.keys(record.blocks).filter((id) => !live.has(id));
   return { byId, deleted, count: byId.size + deleted.length };

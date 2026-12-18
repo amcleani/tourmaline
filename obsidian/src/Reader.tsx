@@ -13,7 +13,9 @@ import type { Scope } from "obsidian";
 import { SourcePathContext, TabScopeContext } from "./host";
 import { Icon } from "./Icon";
 import type { Identity } from "../../src/store/vaultLibrary";
+import type { Exporting } from "./export/exporting";
 import { useAnnotator, type AnnotatorActions } from "./useAnnotator";
+import { useExporter, type ExporterActions } from "./useExporter";
 
 /** Where a reader is, to open there again. */
 export interface ReaderPlace {
@@ -35,6 +37,8 @@ export interface ReaderHandle {
   /** Shows or hides the annotations sidebar (a tab only). */
   toggleSidebar(): void;
   annotations: AnnotatorActions;
+  /** Exporting to the vault's notes (a tab only). */
+  exports: ExporterActions;
 }
 
 interface Props {
@@ -64,6 +68,8 @@ interface Props {
   onSidebarOpen?: (open: boolean) => void;
   /** A tab: its key scope, which a note being written passes keys on to. */
   tabScope?: Scope | null;
+  /** A tab: what exporting to the vault's notes needs. */
+  exporting?: Exporting | null;
   onError: (what: string, err: unknown) => void;
 }
 
@@ -104,6 +110,7 @@ export function Reader({
   sidebarOpen = false,
   onSidebarOpen,
   tabScope = null,
+  exporting = null,
   onError,
 }: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -181,6 +188,7 @@ export function Reader({
     [],
   );
   const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, onError });
+  const exporter = useExporter({ exporting, doc, work: confirmed, path, source: annotator.exportSource, root, onError });
   const sidebar = useRef({ open: sidebarOpen, set: onSidebarOpen });
   sidebar.current = { open: sidebarOpen, set: onSidebarOpen };
 
@@ -217,8 +225,9 @@ export function Reader({
       focusPageInput: () => pageInput.current?.select(),
       toggleSidebar: () => sidebar.current.set?.(!sidebar.current.open),
       annotations: annotator.actions,
+      exports: exporter.actions,
     }),
-    [setZoom, annotator.actions],
+    [setZoom, annotator.actions, exporter.actions],
   );
   useImperativeHandle(handleRef, () => handle, [handle]);
 
@@ -288,6 +297,9 @@ export function Reader({
           }}
           onZoom={setZoom}
           annotate={annotateButtons}
+          unexported={exporter.unexported}
+          unexportedSummary={exporter.summary}
+          onExport={exporter.actions.start}
           sidebarOpen={sidebarOpen}
           onSidebar={() => onSidebarOpen?.(!sidebarOpen)}
         />
@@ -348,11 +360,12 @@ export function Reader({
                 <Icon name="tags" />
               </button>
             </div>
-            <AnnotationsPanel {...annotator.panelProps} />
+            <AnnotationsPanel {...annotator.panelProps} exportStatus={exporter.status} />
           </aside>
         )}
       </div>
       {annotator.dialogs}
+      {exporter.dialogs}
     </div>
     </TabScopeContext.Provider>
     </SourcePathContext.Provider>
@@ -368,6 +381,9 @@ function Toolbar({
   onPage,
   onZoom,
   annotate,
+  unexported,
+  unexportedSummary,
+  onExport,
   sidebarOpen,
   onSidebar,
 }: {
@@ -379,6 +395,10 @@ function Toolbar({
   onPage: (page: number) => void;
   onZoom: (next: (applied: number) => ZoomSpec) => void;
   annotate: React.ReactNode;
+  /** Changes since the last export, and what they are ("2 new, 1 changed"). */
+  unexported: number;
+  unexportedSummary: string;
+  onExport: () => void;
   sidebarOpen: boolean;
   onSidebar: () => void;
 }) {
@@ -409,6 +429,15 @@ function Toolbar({
       <span className="tourmaline-page-count">/ {pages || "…"}</span>
       <span className="tourmaline-toolbar-gap" />
       {annotate}
+      <button
+        type="button"
+        className="clickable-icon"
+        aria-label={`Export annotations (${keyHint("export")})${unexported ? `: ${unexportedSummary} since the last export` : ""}`}
+        onClick={onExport}
+      >
+        <Icon name="file-output" />
+        {unexported > 0 && <span className="tourmaline-unexported">{unexported}</span>}
+      </button>
       <span className="tourmaline-toolbar-separator" />
       <button
         type="button"

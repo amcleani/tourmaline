@@ -26,7 +26,8 @@ export function ExportPreviewDialog({ plan, path, selected, onExport, onCancel, 
   const removes = plan.removed.length > 0;
   const linked = plan.removed.filter((r) => r.linkedFrom.length > 0).length;
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // (Its own document's: an Obsidian pop-out window has one.)
+    const previous = (exportRef.current?.ownerDocument ?? document).activeElement as HTMLElement | null;
     (removes ? focusRef : exportRef).current?.focus();
     return () => previous?.focus?.();
     // Focus once, when the dialog opens.

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { createPortal } from "react-dom";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useAnnotations, type AnnotationHistory } from "../../src/annotations/useAnnotations";
 import { colourOf, type Annotation, type Category } from "../../src/annotations/types";
@@ -9,9 +8,12 @@ import { listCategories, onLibraryChange, saveCategories } from "../../src/platf
 import { AnnotationPopover } from "../../src/ui/AnnotationPopover";
 import { CategoriesDialog } from "../../src/ui/CategoriesDialog";
 import { SelectionToolbar } from "../../src/ui/SelectionToolbar";
-import { trapModalFocus } from "../../src/ui/focusTrap";
 import { keyHint } from "./commands";
+import { Layer } from "./Layer";
+import type { ExportSource } from "./useExporter";
 import type { Identity } from "../../src/store/vaultLibrary";
+
+const NO_CATEGORIES: Category[] = [];
 
 /** What the reader's commands can do now (Obsidian's palette hides the others). */
 export interface AnnotatorState {
@@ -58,29 +60,57 @@ export function useAnnotator({
   );
   const notes = useAnnotations(openDoc, reportError, { history });
 
-  const [categories, setCategories] = useState<Category[]>([]);
+  /** Null until they are read: without them an export would lose their names, colours and filters. */
+  const [loadedCategories, setCategories] = useState<Category[] | null>(null);
+  const categories = loadedCategories ?? NO_CATEGORIES;
+  const [categoriesProblem, setCategoriesProblem] = useState<string | null>(null);
+  const readCategories = useRef<() => void>(() => {});
   useEffect(() => {
     let cancelled = false;
+    let problem: string | null = null;
     const load = () =>
       listCategories().then(
-        (list) => !cancelled && setCategories(list),
-        (err) => !cancelled && reportError("Could not load the categories", err),
+        (list) => {
+          if (cancelled) return;
+          problem = null;
+          setCategoriesProblem(null);
+          setCategories(list);
+        },
+        (err) => {
+          if (cancelled) return;
+          const why = err instanceof Error ? err.message : String(err);
+          // (A lasting problem is said once.)
+          if (why !== problem) reportError("Could not load the categories", err);
+          problem = why;
+          setCategoriesProblem(`the categories could not be loaded (${why})`);
+        },
       );
+    readCategories.current = () => void load();
     void load();
     const unsubscribe = onLibraryChange((change) => change.kind === "categories" && void load());
+    const win = root.current?.ownerDocument.defaultView ?? window;
+    const onFocus = () => problem !== null && void load();
+    win.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       unsubscribe();
+      win.removeEventListener("focus", onFocus);
     };
-  }, [reportError]);
+  }, [reportError, root]);
   const liveCategories = useMemo(() => categories.filter((c) => !c.deleted), [categories]);
   const [lastCategory, setLastCategory] = useState<string | null>(null);
   const currentCategory = liveCategories.find((c) => c.id === lastCategory)?.id ?? liveCategories[0]?.id ?? null;
 
-  const [labels, setLabels] = useState<string[] | null>(null);
+  /** Null if the PDF has none; undefined until that is known. */
+  const [labels, setLabels] = useState<string[] | null | undefined>(undefined);
   useEffect(() => {
-    setLabels(null);
-    doc?.getPageLabels().then(setLabels, () => setLabels(null));
+    let stale = false;
+    setLabels(undefined);
+    const known = (list: string[] | null) => !stale && setLabels(list);
+    doc?.getPageLabels().then(known, () => known(null));
+    return () => {
+      stale = true;
+    };
   }, [doc]);
   const pageLabel = useCallback((page: number) => labels?.[page] ?? String(page + 1), [labels]);
 
@@ -91,6 +121,12 @@ export function useAnnotator({
   const [noteFocusFor, setNoteFocusFor] = useState<string | null>(null);
   const clearNoteFocus = useCallback(() => setNoteFocusFor(null), []);
   const [editingCategories, setEditingCategories] = useState(false);
+  /** Saves the note being typed in an open popover. */
+  const drafts = useRef(new Set<() => Promise<void> | void>());
+  const registerFlush = useCallback((flush: () => Promise<void> | void) => {
+    drafts.current.add(flush);
+    return () => void drafts.current.delete(flush);
+  }, []);
   const selected = notes.annotations.find((a) => a.id === selectedId) ?? null;
   const selection = useMemo<ReadonlySet<string>>(() => {
     if (chosen && chosen.active === selectedId) {
@@ -171,8 +207,8 @@ export function useAnnotator({
 
   // The actions, for keys, Obsidian's commands and the toolbars; they read
   // the latest state, so they can be called from outside React.
-  const latest = useRef({ state, selected, selection, currentCategory, liveCategories, notes, highlightSelection });
-  latest.current = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection };
+  const latest = useRef({ state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories });
+  latest.current = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories };
   const actions = useMemo(
     () => ({
       state: () => latest.current.state,
@@ -224,9 +260,14 @@ export function useAnnotator({
         } else return false;
         return true;
       },
-      editCategories: () => setEditingCategories(true),
+      editCategories: () => {
+        if (latest.current.loadedCategories) return setEditingCategories(true);
+        // Saving a list that isn't theirs would delete the user's.
+        reportError("The categories can't be edited", new Error("they haven't been loaded; try again in a moment"));
+        readCategories.current();
+      },
     }),
-    [viewer],
+    [viewer, reportError],
   );
 
   const renderPopover = (a: Annotation, style?: React.CSSProperties) => (
@@ -237,6 +278,7 @@ export function useAnnotator({
       style={style}
       focusNote={noteFocusFor === a.id}
       onNoteFocused={clearNoteFocus}
+      registerFlush={registerFlush}
       onCategory={(categoryId) => {
         setLastCategory(categoryId);
         void notes.edit(a, { categoryId });
@@ -319,13 +361,21 @@ export function useAnnotator({
     </Layer>
   ) : null;
 
-  return { state, actions, viewerProps, panelProps, dialogs, flush: notes.settled };
+  const exportSource: ExportSource = {
+    annotations: notes.annotations,
+    ready: notes.loaded && !notes.reanchoring && loadedCategories !== null && labels !== undefined,
+    problem: loadedCategories === null ? categoriesProblem : null,
+    retry: () => readCategories.current(),
+    flush: async () => {
+      await Promise.all([...drafts.current].map((flush) => flush()));
+      await notes.settled();
+    },
+    categories,
+    pageLabel,
+    selection,
+  };
+
+  return { state, actions, viewerProps, panelProps, dialogs, exportSource };
 }
 
 export type AnnotatorActions = ReturnType<typeof useAnnotator>["actions"];
-
-/** A dialog over the whole window, styled as Tourmaline's (outside the view, whose box would clip it). */
-function Layer({ doc, children }: { doc: Document; children: React.ReactNode }) {
-  useEffect(() => trapModalFocus(doc), [doc]);
-  return createPortal(<div className="tourmaline tourmaline-layer">{children}</div>, doc.body);
-}

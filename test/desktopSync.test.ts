@@ -286,6 +286,37 @@ describe("sharing a paper between the desktop app and Obsidian", () => {
     expect(now.annotations).toHaveLength(1);
   });
 
+  it("says under which ids the vault has a paper, one just annotated included, and takes in closed papers only if it has them", async () => {
+    const { desktop, sync, plugin, works } = setUp();
+    desktop.open("d", FILE_A, "a.pdf");
+    expect(await sync.storedAs("d")).toEqual([]);
+    desktop.create("d", FILE_A);
+    sync.touched("d");
+    expect(await sync.storedAs("d")).toEqual([workIdFor(FILE_A)]);
+    // The plugin has its two versions as two papers: the one open now first.
+    const { workId } = await plugin.identify(FILE_B, "b.pdf");
+    await plugin.create(highlight(workId, FILE_B));
+    desktop.open("d", FILE_B, "b.pdf");
+    expect(await sync.storedAs("d")).toEqual([workIdFor(FILE_B), workIdFor(FILE_A)]);
+    expect(desktop.live("d")).toHaveLength(1);
+    await sync.stored("d");
+    expect(desktop.live("d")).toHaveLength(2);
+
+    desktop.open("alone", FILE_C, "c.pdf", OTHER_SAMPLE);
+    desktop.create("alone", FILE_C);
+    await sync.stored("alone");
+    expect(works()).toHaveLength(2);
+  });
+
+  it("says once that the vault can't be read for papers that aren't open, and goes on", async () => {
+    const { desktop, sync, reports } = setUp();
+    desktop.open("d", FILE_A, "a.pdf");
+    desktop.create("d", FILE_A);
+    vi.spyOn(desktop, "exportWork").mockRejectedValue(new Error("the drive is away"));
+    for (const id of ["d", "another"]) await expect(sync.stored(id)).resolves.toBeUndefined();
+    expect(reports.filter((r) => r.includes("the drive is away"))).toHaveLength(1);
+  });
+
   it("takes a new version at the same path for the same paper only if its text looks like it", async () => {
     const paper = async (sample: string | undefined) => {
       const { desktop, sync, plugin, works } = setUp();

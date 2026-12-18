@@ -72,7 +72,7 @@ describe("sharing with the vault, in the desktop app", () => {
 
   it("marks the paper of every change, also when the change names only the annotation", async () => {
     const touched: (string | null)[] = [];
-    setLibrarySync({ touched: (w) => void touched.push(w), opening: async () => true, flush: async () => {} });
+    setLibrarySync({ touched: (w) => void touched.push(w), opening: async () => true, stored: async () => {}, flush: async () => {} });
     expect(await syncOpening("w1")).toBe(true);
     await listAnnotations("w1", "f");
     expect(touched).toEqual([]);

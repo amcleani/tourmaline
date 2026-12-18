@@ -18,7 +18,8 @@ export function ConfirmDialog({ title, children, confirmLabel, danger, onConfirm
   const cancelRef = useRef<HTMLButtonElement>(null);
   const id = useId();
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // (Its own document's: an Obsidian pop-out window has one.)
+    const previous = (cancelRef.current?.ownerDocument ?? document).activeElement as HTMLElement | null;
     cancelRef.current?.focus();
     return () => previous?.focus?.();
   }, []);

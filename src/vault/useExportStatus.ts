@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { exportStatus, renderAnnotation, type ExportRecord, type ExportSettings, type ExportStatus, type SectionInput } from "./export";
-import { loadExportRecord } from "./runExport";
+import { loadExportRecord } from "./exportRecords";
 
 /**
  * How the open paper's annotations differ from what was last exported into

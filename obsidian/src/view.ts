@@ -95,6 +95,7 @@ export class TourmalineView extends FileView {
         sidebarOpen: this.plugin.settings.sidebarOpen,
         onSidebarOpen: (open: boolean) => void this.plugin.setSidebarOpen(open),
         tabScope: this.scope,
+        exporting: this.plugin.exporting,
         onError: this.plugin.reportError,
         initial: this.plugin.places.get(file.path),
         onPlace: (place) => {

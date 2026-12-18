@@ -528,6 +528,44 @@ from a newer format throw `NewerFormatError` and are never written.
 Tests: `test/desktopSync.test.ts` (a desktop and a plugin on one in-memory
 vault), `sync.rs`, `vault_store.rs`.
 
+**Exporting from both apps (phase 14e).** `runExport` is the same code in
+the plugin; only what is under it differs. Notes: `setNoteBackend`
+(platform) gives it `obsidian/src/export/noteBackend.ts`, which follows the
+rules of `vault.rs` through Obsidian's API (plain paths, bytes as they are,
+`vault.process` writing only over what was read, open editors saved first;
+links to blocks from the metadata cache). Records: `src/vault/exportRecords.ts`
+keeps the section's hash and `ExportRecord` in app state (desktop only: the
+plugin must never use `getState`/`setState`, whose localStorage all vaults
+share) and, for vault notes, in `.tourmaline/exports/<work id>.json`
+(`setSharedExports`, `ExportStore` in `src/store/exportStore.ts`, formats and
+merges in `exportData.ts`). The desktop maps its work id to the store's with
+`DesktopSync.storedAs`; never match by id. `lastExports` returns both apps'
+records: a section is ours if its hash is in either. Rendered text must come
+out the same in both apps: `SectionInput.linkId` keeps the paper id a
+section's links already have, and text is compared with `sameText`.
+`sectionOf` decides which section of a note is the paper's: one app's
+literature note can be the other's chosen file, so a section holding the
+paper's highlights keeps its markers, plain or with an id. A new template variable must not
+depend on the app. `useExportSettings` (desktop) and `Exporting` (plugin:
+settings, Citations settings, `.bib`, chosen notes; one for all tabs) share
+the settings; `ownSettings` is null until the user changes them, so defaults
+are never shared. The desktop keeps each vault's apart (app state
+`export.settings:<vault>`; `export.settings` is the last saved here, which
+starts a vault that has none). Settings that couldn't be read are null in
+`Exporting` and a `problem` in `useExportSettings`: nothing is exported with,
+or saved over them from, the defaults. A record or settings the desktop
+can't share is reported, not a failed export. An export reads all it needs
+of the PDF first (`whileOpen`, `outlineForGroups` in `src/pdf/outline.ts`:
+pdf.js never answers for a closed document), then goes on without the tab;
+a question nobody can answer any more is a no. `useExporter.tsx` is App's export wiring for a PDF tab; the
+questions are `ui/ExportQuestionDialog.tsx`, the notices
+`vault/exportMessages.ts`, for both apps. A dialog in the plugin goes in
+`Layer.tsx` (the right window's document, keys kept from Obsidian's hotkeys
+and from the reader's own). Export all calls `syncStored` first: a closed
+paper may have been annotated in Obsidian. Tests: `test/exportSharing.test.ts`
+(both apps on one vault), `exportStore.test.ts`, `obsidianExport.test.tsx`,
+`obsidianExporter.test.tsx`, `obsidianAnnotator.test.tsx`; tests get `test/stubs/obsidian.ts` for `obsidian`.
+
 **Security.** CSP is set in `src-tauri/tauri.conf.json` (includes
 `'wasm-unsafe-eval'` for pdf.js decoders); window permissions are in
 `src-tauri/capabilities/default.json` — add a permission there when using a new

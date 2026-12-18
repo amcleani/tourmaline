@@ -285,7 +285,7 @@ describe("export selected", () => {
 
 describe("the export record", () => {
   it("is what the sidebar status compares with: new since the last export, changed, deleted", async () => {
-    const { loadExportRecord } = await import("../src/vault/runExport");
+    const { loadExportRecord } = await import("../src/vault/exportRecords");
     const { exportStatus, renderAnnotation } = await import("../src/vault/export");
     // (A page note, which this export leaves out.)
     const left = highlight(4, { kind: "note", quote: null });
@@ -314,7 +314,7 @@ describe("the export record", () => {
 
 describe("annotations arriving from another program after an export", () => {
   it("are new or changed even if made before it", async () => {
-    const { loadExportRecord } = await import("../src/vault/runExport");
+    const { loadExportRecord } = await import("../src/vault/exportRecords");
     const { exportStatus, renderAnnotation, templatesKey } = await import("../src/vault/export");
     const { changesSince } = await import("../src/vault/exportAll");
     await run([highlight(1, { updated: 5 })]);

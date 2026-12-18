@@ -105,6 +105,31 @@ export class DesktopSync {
     return false;
   }
 
+  /**
+   * The ids the vault has the paper under (one, unless it took its versions
+   * for two papers), the open version's first; none if it isn't stored.
+   */
+  async storedAs(workId: string): Promise<string[]> {
+    // A paper's first annotation, made just now, stores it.
+    await this.flush();
+    const local = await this.local.exportWork(workId);
+    const matches = local && (await this.vault.matching(local.files));
+    return matches?.length ? splitLocal(local!, matches).map((p) => p.id) : [];
+  }
+
+  /** Takes in what the vault has of a paper that isn't open; one that isn't stored isn't added. */
+  async stored(workId: string): Promise<void> {
+    if (this.stopped) return;
+    try {
+      const ids = await this.storedAs(workId);
+      this.reported.delete("stored");
+      if (ids.length) await this.exchange(workId);
+    } catch (err) {
+      // What this app has of the paper still does, as for an open one.
+      this.problem("stored", `Could not read what Obsidian changed in the vault: ${errorText(err)}`);
+    }
+  }
+
   stop() {
     this.stopped = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
