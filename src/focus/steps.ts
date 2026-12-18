@@ -432,6 +432,14 @@ export function stepAt(steps: readonly Step[], page: number, y: number): number 
   return after === -1 ? Math.max(0, steps.length - 1) : after;
 }
 
+/** Whether a page has a step, or part of one. */
+export const hasStepOn = (steps: readonly Step[], page: number): boolean => steps.some((s) => s.rects.some((r) => r[0] === page));
+
+/** The nearest step after (`by` 1) or before (-1) a page that has none itself; -1 if there is none that way. */
+export function stepBeyond(steps: readonly Step[], page: number, by: 1 | -1): number {
+  return by === 1 ? steps.findIndex((s) => s.rects[0][0] > page) : steps.findLastIndex((s) => s.rects[0][0] < page);
+}
+
 /** A step's first rectangle on a page (where to show it when it was chosen on that page), else its first. */
 export function firstRectOn(step: Step, page: number): PageRect {
   return step.rects.find((r) => r[0] === page) ?? step.rects[0];
@@ -453,12 +461,27 @@ export interface StepPlace {
 
 export const placeOf = (step: Step): StepPlace => ({ page: step.rects[0][0], x: step.rects[0][1], y: step.rects[0][4] });
 
-/** The step that starts at a place (steps rebuilt with more pages), else the one at that point. */
-export function stepAtPlace(steps: readonly Step[], place: StepPlace): number {
-  const same = steps.findIndex(
-    (s) => s.rects[0][0] === place.page && Math.abs(s.rects[0][1] - place.x) < 0.5 && Math.abs(s.rects[0][4] - place.y) < 0.5,
-  );
-  return same !== -1 ? same : stepAt(steps, place.page, place.y + 1);
+/**
+ * The step at a place when steps are made again (more pages read, another
+ * step size): the one with a part that starts there (a sentence may now
+ * begin on the page before), else the one lying over it, else the one
+ * `stepAt` gives. (`stepAt` alone would take a place in the second column for
+ * the same height in the first.)
+ */
+export function stepAtPlace(steps: readonly Step[], { page, x, y }: StepPlace): number {
+  const same = steps.findIndex((s) => s.rects.some(([p, x0, , , y1]) => p === page && Math.abs(x0 - x) < 0.5 && Math.abs(y1 - y) < 0.5));
+  if (same !== -1) return same;
+  let over = -1;
+  let nearest = Infinity;
+  steps.forEach((s, i) => {
+    for (const [p, x0, y0, x1, y1] of s.rects) {
+      // (Lines can overlap a little: the one whose top is nearest.)
+      if (p !== page || x < x0 - 2 || x > x1 + 2 || y - 1 < y0 || y - 2 > y1 || Math.abs(y1 - y) >= nearest) continue;
+      nearest = Math.abs(y1 - y);
+      over = i;
+    }
+  });
+  return over !== -1 ? over : stepAt(steps, page, y + 1);
 }
 
 /** The drawing a caption labels (the empty band above or below it, as for focus steps), with the caption; null if none. */

@@ -21,6 +21,8 @@ export interface CommandContext {
   /** Tabs closed this session that Reopen closed tab can bring back. */
   closedTabCount: number;
   findOpen: boolean;
+  /** A link's preview is showing (in either pane). */
+  previewOpen: boolean;
   /** A modal dialog is open: keyboard shortcuts and the menu don't act behind it. */
   modalOpen: boolean;
   /** Text is selected in the document. */
@@ -68,6 +70,7 @@ export const IDLE_CONTEXT: CommandContext = {
   tabHasPath: false,
   closedTabCount: 0,
   findOpen: false,
+  previewOpen: false,
   modalOpen: false,
   hasTextSelection: false,
   annotationSelected: false,
@@ -335,8 +338,9 @@ export class CommandRegistry {
   }
 }
 
-/** True if the key event comes from a text field, where plain keys must not trigger commands. */
+/** True if the key event comes from a text field, where plain keys must not trigger commands (a checkbox isn't one). */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement && target.type === "checkbox") return false;
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }

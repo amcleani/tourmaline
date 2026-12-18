@@ -155,6 +155,26 @@ describe("finding a step", () => {
     expect(after[stepAtPlace(after, placeOf(before[1]))].text).toBe("Second one on the same line.");
   });
 
+  it("in the column it was in, when the steps get another size", () => {
+    const two = page(0, []);
+    const column = (x: number) => [700, 686, 672, 658].flatMap((y, i) => words(`column ${x} line number ${i}`, x, y));
+    const items = [...column(72), ...column(330)];
+    const p = { ...two, items, lines: detectLines(items).lines };
+    const single = buildSteps([p], 1);
+    const triple = buildSteps([p], 3);
+    expect(single).toHaveLength(8);
+    // The right column's second line: in the step with its first three, not the left column's.
+    expect(triple[stepAtPlace(triple, placeOf(single[5]))].text).toMatch(/^column 330 line number 0 column 330/);
+    expect(single[stepAtPlace(single, placeOf(triple[2]))].text).toBe("column 330 line number 0");
+  });
+
+  it("by its part on a page, once the page before shows where it starts", () => {
+    const second = page(1, ["to the next page. Another one."]);
+    const [cut] = buildSteps([second], "sentence");
+    const whole = buildSteps([page(0, ["Before it. A sentence that goes on"]), second], "sentence");
+    expect(whole[stepAtPlace(whole, placeOf(cut))].text).toBe("A sentence that goes on to the next page.");
+  });
+
   it("from a click", () => {
     expect(stepUnder(steps, 0, 80, 673)).toBe(1);
     expect(stepUnder(steps, 0, 80, 300)).toBe(-1);

@@ -1,9 +1,14 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { CommandRegistry } from "./registry";
 import { formatShortcut } from "./shortcuts";
 
-/** The app's command registry, for components that show a command's shortcut. */
-export const RegistryContext = createContext<CommandRegistry | null>(null);
+/** What says which shortcuts commands have: the app's command registry, or the Obsidian plugin's table. */
+export interface ShortcutSource {
+  get(id: string): { shortcut?: string } | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
+/** For components that show a command's shortcut. */
+export const RegistryContext = createContext<ShortcutSource | null>(null);
 
 /**
  * A command's shortcut as shown to people ("Ctrl+G"), or null if it has none;

@@ -55,7 +55,10 @@ export class TourmalineView extends FileView {
     for (const command of READER_COMMANDS) {
       for (const [modifiers, key] of command.scopeKeys ?? []) {
         this.scope.register(modifiers, key, () => {
-          if (this.reader) command.run(this.reader);
+          if (!this.reader) return false;
+          // (Left to Obsidian if it can't run now.)
+          if (command.when && !command.when(this.reader)) return;
+          command.run(this.reader);
           return false;
         });
       }
@@ -96,6 +99,7 @@ export class TourmalineView extends FileView {
         onSidebarOpen: (open: boolean) => void this.plugin.setSidebarOpen(open),
         tabScope: this.scope,
         exporting: this.plugin.exporting,
+        focusPreferences: this.plugin.focus,
         links: this.plugin.links,
         onError: this.plugin.reportError,
         initial: this.plugin.places.get(file.path),

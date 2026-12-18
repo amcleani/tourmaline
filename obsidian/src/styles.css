@@ -119,6 +119,9 @@
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
 }
+/* The find bar and focus mode's controls have titles (with their keys): Obsidian would add tooltips of their names. */
+.tourmaline .findbar,
+.tourmaline .focus-bar { --no-tooltip: true; }
 /* An embed of one highlight: the passage, as wide as the note. */
 .tourmaline-passage {
   display: flex;

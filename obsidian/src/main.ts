@@ -1,6 +1,6 @@
 import { Notice, Plugin, PluginSettingTab, Setting, TFile, type App, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { AnnotationHistory } from "../../src/annotations/useAnnotations";
-import { setLibraryBackend, setNoteBackend } from "../../src/platform";
+import { onLibraryChange, setLibraryBackend, setNoteBackend } from "../../src/platform";
 import { ExportStore } from "../../src/store/exportStore";
 import { textSample } from "../../src/annotations/version";
 import { loadPdf } from "../../src/pdf/loader";
@@ -9,6 +9,7 @@ import { pluginExports, setSharedExports } from "../../src/vault/exportRecords";
 import { TourmalineEmbed } from "./embed";
 import { Exporting } from "./export/exporting";
 import { noteBackend } from "./export/noteBackend";
+import { FocusPreferences } from "./focusSettings";
 import { HighlightEmbed } from "./highlights/embed";
 import { HighlightLinks } from "./highlights/links";
 import { Papers } from "./highlights/papers";
@@ -42,6 +43,8 @@ interface Data {
   places?: Record<string, ReaderPlace>;
   /** The notes chosen to export papers to, by work id. */
   exportFiles?: Record<string, string>;
+  /** Focus mode's settings (FocusPreferences). */
+  focus?: unknown;
 }
 
 /** Obsidian's own view type for PDFs. */
@@ -50,6 +53,7 @@ const OBSIDIAN_PDF_VIEW = "pdf";
 export default class TourmalinePlugin extends Plugin {
   settings: Settings = DEFAULT_SETTINGS;
   places!: Places;
+  focus!: FocusPreferences;
   /** Annotations and categories, kept in the vault's `.tourmaline/` folder. */
   library!: VaultLibrary;
   /** Exporting annotations into the vault's notes. */
@@ -81,6 +85,7 @@ export default class TourmalinePlugin extends Plugin {
     const data = ((await this.loadData()) ?? {}) as Data;
     this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
     this.places = new Places(data.places, () => void this.save());
+    this.focus = new FocusPreferences(data.focus, () => void this.save());
     setUpPdfJs();
     setHostApp(this.app);
     const fs = adapterFs(this.app.vault.adapter);
@@ -90,6 +95,7 @@ export default class TourmalinePlugin extends Plugin {
     };
     this.library = new VaultLibrary(fs, Date.now, warn);
     setLibraryBackend(this.library);
+    this.register(onLibraryChange((c) => c.kind === "joined" && this.focus.joined(c.from, c.to)));
     const exports = new ExportStore(fs, Date.now, warn);
     this.exporting = new Exporting(this.app, exports, data.exportFiles, () => void this.save());
     setSharedExports(pluginExports(exports));
@@ -211,7 +217,12 @@ export default class TourmalinePlugin extends Plugin {
   }
 
   async save() {
-    const data: Data = { settings: this.settings, places: this.places.toJSON(), exportFiles: { ...this.exporting.state().files } };
+    const data: Data = {
+      settings: this.settings,
+      places: this.places.toJSON(),
+      exportFiles: { ...this.exporting.state().files },
+      focus: this.focus.toJSON(),
+    };
     await this.saveData(data);
   }
 

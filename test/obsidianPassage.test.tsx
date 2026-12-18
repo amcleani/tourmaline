@@ -282,8 +282,8 @@ describe("a highlight in the vault", () => {
     const onError = vi.fn();
     const { result } = renderHook(() => useAnnotator({ doc, work, viewer, root, history, path: "a.pdf", links, onError }));
     await waitFor(() => expect(result.current.settled).toBe(true));
-    expect(result.current.actions.show("hl-000000")).toBe(false);
-    act(() => expect(result.current.actions.show(a.blockId)).toBe(true));
+    expect(result.current.actions.show("hl-000000")).toBeNull();
+    act(() => expect(result.current.actions.show(a.blockId)?.id).toBe(a.id));
     expect(revealRect).toHaveBeenCalledWith(1, [100, 700, 200, 710]);
     expect(result.current.panelProps.selectedId).toBe(a.id);
     expect(result.current.actions.isLinked()).toBe(true);

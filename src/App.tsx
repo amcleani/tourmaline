@@ -63,11 +63,10 @@ import {
   type OpenedDocument,
 } from "./platform";
 import { useVaultMath } from "./math/useVaultMath";
-import { firstRectOn, placeOf, stepAt, stepAtPlace, stepUnder, type Step, type StepPlace, type StepUnit } from "./focus/steps";
-import { getPageText } from "./pdf/textCache";
 import { pdfTitle } from "./pdf/title";
-import { focusStart, stepAnnotation, stepMarkable } from "./focus/marking";
-import { useFocusSteps } from "./focus/useFocusSteps";
+import { markStep as markFocusStep, type MarkOptions } from "./focus/markStep";
+import { columnsNotice, DEFAULT_FOCUS_SETTINGS, EYE_HEIGHTS, nextChoice, readFocusSettings, STEP_UNITS, type FocusSettings } from "./focus/settings";
+import { useFocusMode } from "./focus/useFocusMode";
 import { useLinkPreview } from "./nav/useLinkPreview";
 import { useReferences, type Spot } from "./nav/useReferences";
 import { citationVariables } from "./vault/bibliography";
@@ -109,7 +108,7 @@ import { ExportSettingsDialog } from "./ui/ExportSettingsDialog";
 import { ExportDialog } from "./ui/ExportDialog";
 import { FindBar } from "./ui/FindBar";
 import { ReferencePreview } from "./ui/ReferencePreview";
-import { EYE_HEIGHTS, FocusBar, STEP_UNITS } from "./ui/FocusBar";
+import { FocusBar } from "./ui/FocusBar";
 import { GoToPageDialog } from "./ui/GoToPageDialog";
 import { OutlinePanel } from "./ui/OutlinePanel";
 import { RecentDialog } from "./ui/RecentDialog";
@@ -1297,16 +1296,10 @@ export function App() {
 
   // ---- Focus mode ----------------------------------------------------------------
 
-  const [focusOn, setFocusOn] = useState(false);
-  const [focusSettings, setFocusSettings] = useState<{ unit: StepUnit; eye: number }>({ unit: 1, eye: 0.35 });
+  const [focusSettings, setFocusSettings] = useState(DEFAULT_FOCUS_SETTINGS);
   useEffect(() => {
     getState("focus.settings")
-      .then((json) => {
-        const v = json ? (JSON.parse(json) as { unit?: unknown; eye?: unknown }) : {};
-        const unit = STEP_UNITS.find((u) => u.value === v.unit)?.value;
-        const eye = EYE_HEIGHTS.find((h) => h.value === v.eye)?.value;
-        setFocusSettings((prev) => ({ unit: unit ?? prev.unit, eye: eye ?? prev.eye }));
-      })
+      .then((json) => setFocusSettings(readFocusSettings(json && JSON.parse(json))))
       .catch((e) => console.error("Could not load the focus settings", e));
   }, []);
   /** Papers whose columns focus mode ignores (an odd layout read wrongly). */
@@ -1326,85 +1319,19 @@ export function App() {
       .catch(() => {});
   }, [activeWork]);
   const detectColumns = !(activeWork && noColumns.has(activeWork));
-  const focusActive = focusOn && activePdf !== null && !versionPending;
-  /** Where to start once the steps are (re)built: the reader's eye, or the current step's place. */
-  const focusAnchor = useRef<{ page: number; y: number } | null>(null);
-  /** The page a step was chosen on (from the eye line): it is shown by its part on that page, so the page stays. */
-  const chosenOnPage = useRef<number | null>(null);
-  const focusSteps = useFocusSteps(
-    activePdf,
-    focusActive,
-    focusSettings.unit,
+  const focus = useFocusMode({
+    pdf: activePdf,
+    viewer: viewerRef,
+    page: status?.page ?? 0,
+    settings: focusSettings,
     detectColumns,
-    focusAnchor.current?.page ?? status?.page ?? 0,
-    reportError,
-  );
-  const steps = focusSteps?.steps ?? null;
-  const [stepIndex, setStepIndex] = useState<number | null>(null);
-  /** The current step's place: the steps grow as pages are read, so it is found again by place, not number. */
-  const stepPlace = useRef<StepPlace | null>(null);
-  /** When focus mode last scrolled: a step press during its scroll doesn't count as the reader scrolling away. */
-  const focusScrolledAt = useRef(0);
-  const step = steps && stepIndex !== null ? (steps[stepIndex] ?? null) : null;
-  /**
-   * Makes step `i` of `list` the current one, remembering its place at once:
-   * more pages' steps may come in before it is shown, and they must find
-   * this step again, not the document's first.
-   */
-  const chooseStep = (list: readonly Step[], i: number) => {
-    stepPlace.current = list[i] ? placeOf(list[i]) : null;
-    setStepIndex(i);
-  };
+    enabled: !versionPending,
+    resetKey: activeKey,
+    onStep: () => setSelectedId(null),
+    onError: reportError,
+  });
 
-  // Nothing carries over between tabs.
-  useEffect(() => {
-    setFocusOn(false);
-    setStepIndex(null);
-    stepPlace.current = null;
-  }, [activeKey]);
-
-  useEffect(() => {
-    if (!steps) return;
-    const anchor = focusAnchor.current;
-    focusAnchor.current = null;
-    const place = stepPlace.current;
-    if (!steps.length) setStepIndex(null);
-    else if (anchor) {
-      chosenOnPage.current = anchor.page;
-      chooseStep(steps, stepAt(steps, anchor.page, anchor.y));
-    } else chooseStep(steps, place ? stepAtPlace(steps, place) : 0);
-  }, [steps]);
-
-  // The current step goes to the eye line when it moves (not when more pages come in).
-  const scrolledTo = useRef("");
-  useEffect(() => {
-    if (!step) return;
-    const on = chosenOnPage.current;
-    chosenOnPage.current = null;
-    const [page, ...rect] = on === null ? step.rects[0] : firstRectOn(step, on);
-    stepPlace.current = placeOf(step);
-    const key = `${page}:${rect.join(",")}:${focusSettings.eye}`;
-    if (key === scrolledTo.current) return;
-    scrolledTo.current = key;
-    focusScrolledAt.current = Date.now();
-    void viewerRef.current?.scrollToEye(page, rect as PdfRect, focusSettings.eye);
-  }, [step, focusSettings.eye]);
-
-  const focusRects = useMemo(() => {
-    if (!focusActive || !steps) return null;
-    const byPage = new Map<number, PdfRect[]>();
-    for (const [page, ...rect] of step?.rects ?? []) byPage.set(page, [...(byPage.get(page) ?? []), rect as PdfRect]);
-    return byPage;
-  }, [focusActive, steps, step]);
-
-  /** Starts the steps again from the current step's place (after the step size or columns change). */
-  const keepFocusPlace = () => {
-    const s = latest.current.step;
-    if (s) focusAnchor.current = { page: s.rects[0][0], y: s.rects[0][4] + 1 };
-  };
-
-  const saveFocusSettings = (next: { unit: StepUnit; eye: number }) => {
-    if (next.unit !== focusSettings.unit) keepFocusPlace();
+  const saveFocusSettings = (next: FocusSettings) => {
     setFocusSettings(next);
     void setState("focus.settings", JSON.stringify(next)).catch((e) => console.error("Could not save the focus settings", e));
   };
@@ -1412,7 +1339,6 @@ export function App() {
   const setColumnsFor = (on: boolean) => {
     const work = latest.current.activeTab?.workId;
     if (!work) return;
-    keepFocusPlace();
     setNoColumns((prev) => {
       const next = new Set(prev);
       if (on) next.delete(work);
@@ -1420,57 +1346,9 @@ export function App() {
       return next;
     });
     void setState(`focus.columns:${work}`, on ? "on" : "off").catch((e) => console.error("Could not save the column setting", e));
-    setNotice(on ? "Columns are detected in this paper" : "Columns are ignored in this paper: each line is read straight across");
+    setNotice(columnsNotice(on));
   };
 
-  const toggleFocus = async () => {
-    if (latest.current.focusActive) {
-      setFocusOn(false);
-      setStepIndex(null);
-      stepPlace.current = null;
-      scrolledTo.current = "";
-      return;
-    }
-    // Start on the current page (the one the toolbar shows), at the line
-    // under the eye line when the eye line is on it: else at its top, or its
-    // end when the eye line is already on the next page.
-    const point = await viewerRef.current?.pointAt(latest.current.focusSettings.eye);
-    focusAnchor.current = focusStart(latest.current.status?.page ?? 0, point);
-    // Keys act on the steps now, not on an annotation selected before.
-    setSelectedId(null);
-    setFocusOn(true);
-  };
-
-  const moveStep = async (by: 1 | -1) => {
-    const { steps: list, stepIndex: at, focusSettings: settings } = latest.current;
-    if (!list?.length) return;
-    const current = at === null ? null : list[at];
-    // The reader scrolled elsewhere: carry on from what is at the eye line.
-    if (current && Date.now() - focusScrolledAt.current > 1000) {
-      const [page, ...rect] = current.rects[0];
-      if (!(await viewerRef.current?.isInView(page, rect as PdfRect))) {
-        const point = await viewerRef.current?.pointAt(settings.eye);
-        const there = point ? stepAt(list, point.page, point.y) : null;
-        // (The same step: just move on from it.)
-        if (there !== null && there !== at) {
-          chosenOnPage.current = point!.page;
-          setSelectedId(null);
-          return chooseStep(list, there);
-        }
-      }
-    }
-    // Keys act on the new step, not on an annotation selected before.
-    setSelectedId(null);
-    chooseStep(list, at === null ? 0 : Math.min(Math.max(at + by, 0), list.length - 1));
-  };
-
-  /** The annotation already marking a step (see stepAnnotation). */
-  const annotationOfStep = async (s: Step): Promise<Annotation | null> => {
-    const tab = latest.current.activeTab;
-    const text = s.range && tab?.pdf ? (await getPageText(tab.pdf, s.rects[0][0])).text : null;
-    // Read after the wait: the list may have changed meanwhile.
-    return stepAnnotation(s, latest.current.notes.annotations, text);
-  };
   /** A step is being marked: a repeat of the key (or a second press) waits for none and does nothing. */
   const marking = useRef(false);
 
@@ -1479,33 +1357,22 @@ export function App() {
    * step: a highlight of its text (an area capture of a figure). A step
    * already marked is given the category instead (or its note opened).
    */
-  const markStep = async (categoryId: string | null, opts: { explicitCategory?: boolean; withNote?: boolean } = {}) => {
-    const s = latest.current.step;
-    if (!latest.current.focusActive || !stepMarkable(s) || marking.current) return;
+  const markStep = async (options: MarkOptions) => {
+    const { focus: f, activeTab: tab } = latest.current;
+    const pdf = tab?.pdf;
+    if (!f.markable || !f.step || !pdf || marking.current) return;
     marking.current = true;
     try {
-      await markThisStep(s, categoryId, opts);
+      if (options.categoryId) setLastCategory(options.categoryId);
+      const now = () => (latest.current.activeTab?.pdf === pdf ? latest.current.notes : null);
+      const { annotation, already } = await markFocusStep(f.step, pdf, now, options);
+      if (already) setNotice("This step is already highlighted");
+      if (annotation && options.withNote) {
+        setSelectedId(annotation.id);
+        setNoteFocusFor(annotation.id);
+      }
     } finally {
       marking.current = false;
-    }
-  };
-  const markThisStep = async (s: Step, categoryId: string | null, opts: { explicitCategory?: boolean; withNote?: boolean }) => {
-    if (categoryId) setLastCategory(categoryId);
-    const n = latest.current.notes;
-    const existing = await annotationOfStep(s);
-    let target = existing;
-    if (existing) {
-      if (opts.explicitCategory && existing.categoryId !== categoryId) await n.edit(existing, { categoryId });
-      else if (!opts.withNote) setNotice("This step is already highlighted");
-    } else if (s.kind === "figure") {
-      const [page, ...rect] = s.rects[0];
-      target = await n.captureArea(page, rect as PdfRect, categoryId);
-    } else {
-      target = await n.highlight({ rects: s.rects, quote: s.text, startPage: s.rects[0][0], start: s.range!.start, end: s.range!.end }, categoryId);
-    }
-    if (target && opts.withNote) {
-      setSelectedId(target.id);
-      setNoteFocusFor(target.id);
     }
   };
 
@@ -1514,6 +1381,9 @@ export function App() {
   /** The second pane: its tab (null: whichever is active), zoom, and where it opens. */
   const [split, setSplit] = useState<{ tabKey: string | null; zoom: ZoomSpec; anchor: Anchor | null } | null>(null);
   const splitRef = useRef<ViewerHandle>(null);
+  /** Closes the link preview showing in the second pane; null if there is none. */
+  const [closeSplitPreview, setCloseSplitPreview] = useState<(() => void) | null>(null);
+  const onSplitPreview = useCallback((close: (() => void) | null) => setCloseSplitPreview(() => close), []);
   const splitZoom = useRef(1);
   const readyTabs: SplitTab[] = tabs.flatMap((t) =>
     t.status === "ready" && t.pdf && t.fileId ? [{ key: t.key, name: t.name, pdf: t.pdf, fileId: t.fileId }] : [],
@@ -1610,7 +1480,6 @@ export function App() {
 
   // Primitives, so the context (and the native menu) updates only when they change.
   const { tabsLeft, tabsRight, tabHasPath } = tabContext(tabs, activeKey);
-  const focusStepIsMarkable = focusActive && stepMarkable(step);
 
   useEffect(() => {
     ctxRef.current = {
@@ -1621,6 +1490,7 @@ export function App() {
       tabHasPath,
       closedTabCount,
       findOpen: findOpen && activePdf !== null,
+      previewOpen: preview !== null || closeSplitPreview !== null,
       modalOpen: dialog !== null || versionPending || question !== null,
       hasTextSelection: selectionEnd !== null,
       annotationSelected: selected !== null,
@@ -1635,8 +1505,8 @@ export function App() {
       hasVault: vault !== null && vaultSettings !== null,
       canExport: !!activePlace,
       hasExportFile: !!activePlace && isChosen(activePlace),
-      focusMode: focusActive,
-      focusStepMarkable: focusStepIsMarkable,
+      focusMode: focus.active,
+      focusStepMarkable: focus.markable,
       canGoBack: !!activeHistory?.back.length,
       canGoForward: !!activeHistory?.forward.length,
       splitOpen: split !== null,
@@ -1651,11 +1521,13 @@ export function App() {
     tabHasPath,
     closedTabCount,
     findOpen,
+    preview,
+    closeSplitPreview,
     dialog,
     split,
     historyTick,
-    focusActive,
-    focusStepIsMarkable,
+    focus.active,
+    focus.markable,
     question,
     vault,
     vaultSettings,
@@ -1696,19 +1568,15 @@ export function App() {
     selection,
     outline,
     writeBackConfirmed,
-    focusActive,
+    focus,
     focusSettings,
-    steps,
-    stepIndex,
-    step,
-    toggleFocus,
     markStep,
-    moveStep,
     saveFocusSettings,
     setColumnsFor,
     detectColumns,
     travel,
     preview,
+    closeSplitPreview,
     linkPreview,
     split,
     toggleSplit,
@@ -1737,19 +1605,15 @@ export function App() {
     selection,
     outline,
     writeBackConfirmed,
-    focusActive,
+    focus,
     focusSettings,
-    steps,
-    stepIndex,
-    step,
-    toggleFocus,
     markStep,
-    moveStep,
     saveFocusSettings,
     setColumnsFor,
     detectColumns,
     travel,
     preview,
+    closeSplitPreview,
     linkPreview,
     split,
     toggleSplit,
@@ -1896,7 +1760,8 @@ export function App() {
           setSelectionEnd(null);
         } else if (ctx.findOpen) closeFind();
         else if (latest.current.preview) latest.current.linkPreview.close();
-        else if (ctx.focusMode) void latest.current.toggleFocus();
+        else if (latest.current.closeSplitPreview) latest.current.closeSplitPreview();
+        else if (ctx.focusMode) latest.current.focus.actions.off();
       },
       undo: async () => {
         const id = await latest.current.notes.undo();
@@ -1909,7 +1774,7 @@ export function App() {
       toggleAnnotations: () => setAnnotationsOpen((open) => !open),
       highlight: () => {
         if (registry.context().hasTextSelection) void latest.current.highlightSelection(latest.current.currentCategory);
-        else void latest.current.markStep(latest.current.currentCategory);
+        else void latest.current.markStep({ categoryId: latest.current.currentCategory });
       },
       editNote: () => {
         if (registry.context().hasTextSelection) {
@@ -1917,7 +1782,7 @@ export function App() {
         } else if (latest.current.selected) {
           setNoteFocusFor(latest.current.selected.id);
         } else {
-          void latest.current.markStep(latest.current.currentCategory, { withNote: true });
+          void latest.current.markStep({ categoryId: latest.current.currentCategory, withNote: true });
         }
       },
       // Every selected annotation (several in the sidebar), as one step to undo.
@@ -1957,20 +1822,18 @@ export function App() {
         else splitRef.current?.focus();
       },
       goForward: () => latest.current.travel("forward"),
-      toggleFocus: () => void latest.current.toggleFocus(),
-      focusNext: () => void latest.current.moveStep(1),
-      focusPrevious: () => void latest.current.moveStep(-1),
+      toggleFocus: () => void latest.current.focus.actions.toggle(),
+      focusNext: () => void latest.current.focus.actions.move(1),
+      focusPrevious: () => void latest.current.focus.actions.move(-1),
       focusStepSize: () => {
         const { focusSettings: f, saveFocusSettings: save } = latest.current;
-        const i = STEP_UNITS.findIndex((u) => u.value === f.unit);
-        const unit = STEP_UNITS[(i + 1) % STEP_UNITS.length];
+        const unit = nextChoice(STEP_UNITS, f.unit);
         save({ ...f, unit: unit.value });
         setNotice(`Focus steps: ${unit.label}`);
       },
       focusEyeLine: () => {
         const { focusSettings: f, saveFocusSettings: save } = latest.current;
-        const i = EYE_HEIGHTS.findIndex((h) => h.value === f.eye);
-        const eye = EYE_HEIGHTS[(i + 1) % EYE_HEIGHTS.length];
+        const eye = nextChoice(EYE_HEIGHTS, f.eye);
         save({ ...f, eye: eye.value });
         setNotice(`Focus eye line: ${eye.label}`);
       },
@@ -2234,7 +2097,7 @@ export function App() {
           const { selected: a, notes: n, highlightSelection: highlight, markStep: mark } = latest.current;
           if (ctx.hasTextSelection) void highlight(c.id);
           else if (a) void n.edit(a, { categoryId: c.id });
-          else void mark(c.id, { explicitCategory: true });
+          else void mark({ categoryId: c.id, explicitCategory: true });
         },
       }),
     );
@@ -2417,15 +2280,11 @@ export function App() {
                 onSelectionChange={setSelectionEnd}
                 overlay={overlay}
                 hiddenAnnotations={hiddenPdfAnnotations}
-                focus={focusRects}
+                focus={focus.rects}
                 spotsFor={references.spotsFor}
                 onSpotHover={onSpotHover}
                 onSpotActivate={(page, spot, aside) => void followSpot(page, spot, aside)}
-                onPageClick={(page, x, y) => {
-                  if (!focusActive || !steps) return;
-                  const i = stepUnder(steps, page, x, y);
-                  if (i !== -1) chooseStep(steps, i);
-                }}
+                onPageClick={focus.actions.click}
               />
             ) : activeTab ? (
               <div className="tab-placeholder" role={activeTab.status === "error" ? "alert" : "status"}>
@@ -2451,24 +2310,19 @@ export function App() {
                 onMouseLeave={() => onSpotHover(preview.page, null)}
               />
             )}
-            {focusActive && (
+            {focus.active && (
               <FocusBar
                 unit={focusSettings.unit}
                 eye={focusSettings.eye}
                 detectColumns={detectColumns}
-                position={
-                  !focusSteps
-                    ? "Finding the lines…"
-                    : focusSteps.pagesDone < focusSteps.pageCount
-                      ? `Reading pages: ${focusSteps.pagesDone} of ${focusSteps.pageCount}`
-                      : focusSteps.steps.length === 0
-                        ? "No text to step through"
-                        : `Step ${(stepIndex ?? 0) + 1} of ${focusSteps.steps.length}`
-                }
-                announcement={step ? (step.kind === "figure" ? "Figure" : step.text) : ""}
+                position={focus.position}
+                announcement={focus.announcement}
                 onUnit={(unit) => saveFocusSettings({ ...focusSettings, unit })}
                 onEye={(eye) => saveFocusSettings({ ...focusSettings, eye })}
-                onColumns={setColumnsFor}
+                onColumns={(on) => {
+                  setColumnsFor(on);
+                  viewerRef.current?.focus();
+                }}
                 // Back to the document after a click, so Up and Down step again.
                 onPrevious={() => {
                   registry.execute("focus.previous", "other");
@@ -2496,6 +2350,7 @@ export function App() {
               marks={splitTab.key === activeKey ? marks : undefined}
               handleRef={splitRef}
               onViewChange={(v) => (splitZoom.current = v.zoom)}
+              onPreview={onSplitPreview}
               onClose={() => registry.execute("view.split", "other")}
               onError={reportError}
             />

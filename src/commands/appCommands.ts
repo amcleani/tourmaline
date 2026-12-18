@@ -242,10 +242,11 @@ export function appCommands(a: AppActions): Command[] {
     },
     {
       id: "edit.cancel",
-      title: "Close find bar, stop capturing or deselect",
+      title: "Close find bar or link preview, stop capturing, deselect or leave focus mode",
       keywords: ["escape", "cancel"],
       shortcut: "Escape",
-      when: (ctx) => ctx.findOpen || ctx.captureMode || ctx.annotationSelected || ctx.hasTextSelection,
+      when: (ctx) =>
+        ctx.findOpen || ctx.previewOpen || ctx.captureMode || ctx.annotationSelected || ctx.hasTextSelection || ctx.focusMode,
       run: a.cancel,
     },
 

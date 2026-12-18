@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useLinkPreview } from "../nav/useLinkPreview";
 import { useReferences, type Spot } from "../nav/useReferences";
@@ -28,6 +28,8 @@ interface Props {
   marks?: ReadonlyMap<number, Mark[]>;
   handleRef: React.RefObject<ViewerHandle | null>;
   onViewChange: (view: ViewState) => void;
+  /** A link's preview opened (given what closes it) or closed (null), for Escape. */
+  onPreview: (close: (() => void) | null) => void;
   onClose: () => void;
   onError: (what: string, err: unknown) => void;
 }
@@ -37,10 +39,16 @@ interface Props {
 // on a link in the main pane opens it here. Links in this pane work as in
 // the main one; its zoom has its own buttons (and the zoom keys act on it
 // while it has focus).
-export function SplitPane({ tabs, tab, onTab, zoom, onZoom, initialAnchor, marks, handleRef, onViewChange, onClose, onError }: Props) {
+export function SplitPane({ tabs, tab, onTab, zoom, onZoom, initialAnchor, marks, handleRef, onViewChange, onPreview, onClose, onError }: Props) {
   const id = useId();
   const references = useReferences(tab.pdf);
   const { preview, onSpotHover, keep, close } = useLinkPreview(references.destinationOf, tab.key);
+  const previewing = preview !== null;
+  useEffect(() => {
+    if (!previewing) return;
+    onPreview(close);
+    return () => onPreview(null);
+  }, [previewing, close, onPreview]);
   const lastZoom = useRef(zoom.zoom);
 
   const follow = async (page: number, spot: Spot) => {

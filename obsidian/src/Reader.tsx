@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { AnnotationHistory } from "../../src/annotations/useAnnotations";
 import { textSample } from "../../src/annotations/version";
 import { eventToShortcut, normaliseShortcut } from "../../src/commands/shortcuts";
+import { RegistryContext } from "../../src/commands/useShortcut";
 import { loadPdf } from "../../src/pdf/loader";
 import { PdfViewer, type ViewState, type ViewerHandle, type ZoomSpec } from "../../src/pdf/PdfViewer";
 import { ZOOM_STEPS, nextZoom, type Anchor } from "../../src/pdf/layout";
 import { onLibraryChange } from "../../src/platform";
 import { AnnotationsPanel } from "../../src/ui/AnnotationsPanel";
-import { READER_COMMANDS, keyHint, type ReaderCommand } from "./commands";
+import { FindBar } from "../../src/ui/FindBar";
+import { FocusBar } from "../../src/ui/FocusBar";
+import { READER_COMMANDS, SHORTCUTS, keyHint, type ReaderCommand } from "./commands";
 import { Notice, type Scope } from "obsidian";
 import type { HighlightLinks } from "./highlights/links";
+import type { FocusPreferences } from "./focusSettings";
 import type { Subpath } from "./subpath";
 import { SourcePathContext, TabScopeContext } from "./host";
 import { Icon } from "./Icon";
@@ -18,6 +22,8 @@ import type { Identity } from "../../src/store/vaultLibrary";
 import type { Exporting } from "./export/exporting";
 import { useAnnotator, type AnnotatorActions } from "./useAnnotator";
 import { useExporter, type ExporterActions } from "./useExporter";
+import { useFind, type FindActions } from "./useFind";
+import { useFocus, type FocusActions } from "./useFocus";
 
 /** Where a reader is, to open there again. */
 export interface ReaderPlace {
@@ -39,6 +45,9 @@ export interface ReaderHandle {
   /** Shows or hides the annotations sidebar (a tab only). */
   toggleSidebar(): void;
   annotations: AnnotatorActions;
+  /** Find, and focus mode (a tab only). */
+  find: FindActions;
+  focusMode: FocusActions;
   /** Exporting to the vault's notes (a tab only). */
   exports: ExporterActions;
 }
@@ -72,6 +81,8 @@ interface Props {
   tabScope?: Scope | null;
   /** A tab: what exporting to the vault's notes needs. */
   exporting?: Exporting | null;
+  /** A tab: focus mode's settings. */
+  focusPreferences?: FocusPreferences | null;
   /** Links between the highlights and the vault's notes. */
   links?: HighlightLinks | null;
   onError: (what: string, err: unknown) => void;
@@ -89,11 +100,12 @@ function keyTable(mode: "full" | "embed"): Map<string, ReaderCommand> {
 const KEYS = { full: keyTable("full"), embed: keyTable("embed") };
 
 /**
- * Typing there is text, not the reader's keys. Only fields inside the reader
- * count: an embed sits inside the note editor's contenteditable.
+ * Typing there is text, not the reader's keys (a checkbox takes no text).
+ * Only fields inside the reader count: an embed sits inside the note
+ * editor's contenteditable.
  */
 const isTextField = (el: Element, reader: Element | null) => {
-  const field = el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");
+  const field = el.closest("input:not([type='checkbox']), textarea, select, [contenteditable='true'], [contenteditable='']");
   return !!field && !!reader?.contains(field);
 };
 
@@ -115,6 +127,7 @@ export function Reader({
   onSidebarOpen,
   tabScope = null,
   exporting = null,
+  focusPreferences = null,
   links = null,
   onError,
 }: Props) {
@@ -198,6 +211,20 @@ export function Reader({
   );
   const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, path, links, onError });
   const exporter = useExporter({ exporting, doc, work: confirmed, path, source: annotator.exportSource, root, onError });
+  const page = view?.page ?? 0;
+  const pagesShown = view ? doc : null;
+  const find = useFind({ doc: pagesShown, viewer, page });
+  const focus = useFocus({
+    doc: pagesShown,
+    viewer,
+    page,
+    // (One whose annotations can't be read is known by its path.)
+    paper: confirmed?.workId ?? path,
+    annotations: annotator.actions,
+    settled: annotator.settled,
+    preferences: focusPreferences,
+    onError,
+  });
   const sidebar = useRef({ open: sidebarOpen, set: onSidebarOpen });
   sidebar.current = { open: sidebarOpen, set: onSidebarOpen };
 
@@ -229,17 +256,34 @@ export function Reader({
   /** There won't be any annotations. */
   const unavailable = unidentified || annotator.failed;
   const shown = view !== null;
+  const { goTo: focusOn } = focus.actions;
+  /** A link to a page: in focus mode its first step is the current one, or the arrows would go back. */
+  const followToPage = useCallback(
+    (to: number) => {
+      goToPage(to);
+      focusOn(to, Infinity);
+    },
+    [goToPage, focusOn],
+  );
   useEffect(() => {
     if (!goal?.highlight || !shown || !(settled || unavailable)) return;
     setGoal(null);
-    if (annotatorActions.show(goal.highlight)) return;
-    if (goal.page !== undefined) goToPage(goal.page);
+    const target = annotatorActions.show(goal.highlight);
+    if (target) {
+      const { placement } = target;
+      if (!placement || placement.status === "orphan") return;
+      // In focus mode, the step there (by the middle of its first line).
+      const first = placement.geometry.rects.at(0);
+      if (first) focusOn(first[0], (first[2] + first[4]) / 2, first[1]);
+      return;
+    }
+    if (goal.page !== undefined) followToPage(goal.page);
     new Notice(
       settled
         ? `The highlight this link leads to isn't in ${name}; it may have been deleted.`
         : `The highlight this link leads to can't be shown: the annotations of ${name} could not be read.`,
     );
-  }, [goal, shown, settled, unavailable, annotatorActions, goToPage, name]);
+  }, [goal, shown, settled, unavailable, annotatorActions, followToPage, focusOn, name]);
 
   const handle = useMemo<ReaderHandle>(
     () => ({
@@ -247,7 +291,7 @@ export function Reader({
         if (target.highlight) setGoal(target);
         else {
           setGoal(null);
-          if (target.page !== undefined) goToPage(target.page);
+          if (target.page !== undefined) followToPage(target.page);
         }
       },
       zoomIn: () => setZoom((z) => ({ mode: "custom", zoom: nextZoom(z, 1) })),
@@ -259,9 +303,11 @@ export function Reader({
       focusPageInput: () => pageInput.current?.select(),
       toggleSidebar: () => sidebar.current.set?.(!sidebar.current.open),
       annotations: annotator.actions,
+      find: find.actions,
+      focusMode: focus.actions,
       exports: exporter.actions,
     }),
-    [setZoom, goToPage, annotator.actions, exporter.actions],
+    [setZoom, followToPage, annotator.actions, find.actions, focus.actions, exporter.actions],
   );
   useImperativeHandle(handleRef, () => handle, [handle]);
 
@@ -272,9 +318,19 @@ export function Reader({
   const runKey = (e: KeyboardEvent): boolean => {
     const shortcut = eventToShortcut(e);
     if (!shortcut) return false;
-    if (/^[1-9]$/.test(shortcut)) return annotator.actions.category(Number(shortcut));
+    const category = /^[1-9]$/.test(shortcut);
     const command = KEYS[mode].get(shortcut);
+    // A held letter or digit acts once (the arrows and undo go on).
+    if (e.repeat && shortcut.length === 1 && (category || command)) return true;
+    if (category) {
+      const key = Number(shortcut);
+      if (handle.annotations.category(key)) return true;
+      const s = handle.annotations.state();
+      const step = s.hasTextSelection || s.annotationSelected ? null : handle.focusMode.markable();
+      return !!step && handle.annotations.markStep(step, { key });
+    }
     if (!command || (command.when && !command.when(handle))) return false;
+    if (command.inDocument && !(e.target as Element).closest(".viewer-scroll")) return false;
     command.run(handle);
     return true;
   };
@@ -285,8 +341,19 @@ export function Reader({
     e.stopPropagation();
   };
 
+  // What has focus over the pages (a popover's button, a bar's) can go with
+  // a key pressed there: stepping deselects, Escape closes the focus bar. Focus
+  // would fall to the window's body, out of reach of the reader's keys, so
+  // the document takes it. (React tells of no blur for what it removes.)
+  const focused = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    const own = root.current?.ownerDocument;
+    if (own && (!own.activeElement || own.activeElement === own.body)) viewer.current?.focus();
+  });
+
   const pages = doc?.numPages ?? 0;
-  const page = view?.page ?? 0;
 
   const { state, actions } = annotator;
   const annotateButtons = (
@@ -314,9 +381,40 @@ export function Reader({
     </>
   );
 
+  /** Runs one of the bars' buttons, then gives the document the keys back. */
+  const thenRead = (act: () => unknown) => () => {
+    act();
+    viewer.current?.focus();
+  };
+  const readingButtons = (
+    <>
+      <button
+        type="button"
+        className={`clickable-icon${find.open ? " is-active" : ""}`}
+        aria-label={`Find in this PDF (${keyHint("find")})`}
+        aria-pressed={find.open}
+        disabled={!pagesShown}
+        onClick={find.open ? find.actions.close : find.actions.open}
+      >
+        <Icon name="search" />
+      </button>
+      <button
+        type="button"
+        className={`clickable-icon${focus.mode.active ? " is-active" : ""}`}
+        aria-label={`Focus mode (${keyHint("focus-mode")})`}
+        aria-pressed={focus.mode.active}
+        disabled={!pagesShown}
+        onClick={thenRead(focus.actions.toggle)}
+      >
+        <Icon name="focus" />
+      </button>
+    </>
+  );
+
   return (
     <SourcePathContext.Provider value={path}>
     <TabScopeContext.Provider value={tabScope}>
+    <RegistryContext.Provider value={SHORTCUTS}>
     <div ref={root} className={`tourmaline-reader tourmaline-${mode}-reader`} onKeyDown={onKeyDown}>
       {mode === "full" ? (
         <Toolbar
@@ -331,6 +429,7 @@ export function Reader({
           }}
           onZoom={setZoom}
           annotate={annotateButtons}
+          reading={readingButtons}
           unexported={exporter.unexported}
           unexportedSummary={exporter.summary}
           onExport={exporter.actions.start}
@@ -359,7 +458,25 @@ export function Reader({
         </p>
       )}
       <div className="tourmaline-reader-body">
-        <div className="tourmaline-document document-area">
+        <div
+          className="tourmaline-document document-area"
+          onFocus={(e) => (focused.current = e.target)}
+          onBlur={() => (focused.current = null)}
+        >
+          {find.open && (
+            <FindBar
+              query={find.search.query}
+              onQueryChange={find.search.setQuery}
+              count={find.search.matches.length}
+              active={find.search.active}
+              status={find.search.status}
+              onNext={find.actions.next}
+              onPrevious={find.actions.previous}
+              onClose={find.actions.close}
+              onSelect={() => void find.actions.select()}
+              focusToken={find.focusToken}
+            />
+          )}
           {doc && (
             <PdfViewer
               doc={doc}
@@ -371,6 +488,9 @@ export function Reader({
               onZoomTo={(z) => setZoom(() => ({ mode: "custom", zoom: z }))}
               handleRef={viewer}
               autoFocus={mode === "full"}
+              highlights={find.open ? find.search.highlights : undefined}
+              focus={focus.mode.rects}
+              onPageClick={focus.actions.click}
               {...annotator.viewerProps}
             />
           )}
@@ -379,6 +499,21 @@ export function Reader({
               Drag over the page, or use the arrow keys (Shift+arrows to resize) and Enter, to capture an area.{" "}
               {keyHint("cancel")} or {keyHint("capture-area")} to stop.
             </div>
+          )}
+          {focus.mode.active && (
+            <FocusBar
+              unit={focus.settings.unit}
+              eye={focus.settings.eye}
+              detectColumns={focus.detectColumns}
+              position={focus.mode.position}
+              announcement={focus.mode.announcement}
+              onUnit={(unit) => focus.setSettings({ unit })}
+              onEye={(eye) => focus.setSettings({ eye })}
+              onColumns={(on) => thenRead(() => focus.actions.setColumns(on))()}
+              onPrevious={thenRead(() => focus.actions.move(-1))}
+              onNext={thenRead(() => focus.actions.move(1))}
+              onExit={thenRead(focus.actions.off)}
+            />
           )}
         </div>
         {mode === "full" && sidebarOpen && doc && (
@@ -401,6 +536,7 @@ export function Reader({
       {annotator.dialogs}
       {exporter.dialogs}
     </div>
+    </RegistryContext.Provider>
     </TabScopeContext.Provider>
     </SourcePathContext.Provider>
   );
@@ -414,6 +550,7 @@ function Toolbar({
   applied,
   onPage,
   onZoom,
+  reading,
   annotate,
   unexported,
   unexportedSummary,
@@ -428,6 +565,8 @@ function Toolbar({
   applied: number;
   onPage: (page: number) => void;
   onZoom: (next: (applied: number) => ZoomSpec) => void;
+  /** Find and focus mode. */
+  reading: React.ReactNode;
   annotate: React.ReactNode;
   /** Changes since the last export, and what they are ("2 new, 1 changed"). */
   unexported: number;
@@ -462,6 +601,8 @@ function Toolbar({
       />
       <span className="tourmaline-page-count">/ {pages || "…"}</span>
       <span className="tourmaline-toolbar-gap" />
+      {reading}
+      <span className="tourmaline-toolbar-separator" />
       {annotate}
       <button
         type="button"

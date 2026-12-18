@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useAnnotations, type AnnotationHistory } from "../../src/annotations/useAnnotations";
 import { colourOf, type Annotation, type Category } from "../../src/annotations/types";
+import { markStep } from "../../src/focus/markStep";
+import type { Step } from "../../src/focus/steps";
 import type { Mark, SelectionEnd, ViewerHandle } from "../../src/pdf/PdfViewer";
 import type { PdfRect } from "../../src/pdf/search";
 import { listCategories, onLibraryChange, saveCategories } from "../../src/platform";
@@ -220,9 +222,11 @@ export function useAnnotator({
 
   // The actions, for keys, Obsidian's commands and the toolbars; they read
   // the latest state, so they can be called from outside React.
-  const now = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories, selectAnnotation, path, links, pageLabel };
+  const now = { state, selected, selection, currentCategory, liveCategories, notes, highlightSelection, loadedCategories, selectAnnotation, path, links, pageLabel, doc };
   const latest = useRef(now);
   latest.current = now;
+  /** A step is being marked: a second press meanwhile does nothing. */
+  const marking = useRef(false);
   const actions = useMemo(
     () => ({
       state: () => latest.current.state,
@@ -243,6 +247,35 @@ export function useAnnotator({
         else if (l.selected) void l.notes.edit(l.selected, { categoryId: c.id });
         return true;
       },
+      /**
+       * Focus mode, nothing selected: marks a step with a category (`key`
+       * 1-9) or the current one; one already marked is given that category,
+       * or its note is opened. False if no category has that key.
+       */
+      markStep: (step: Step, { key, withNote }: { key?: number; withNote?: boolean } = {}): boolean => {
+        const { liveCategories: list, currentCategory: usual, doc: pdf } = latest.current;
+        const own = key === undefined ? null : list.find((c) => c.hotkey === key);
+        if (own === undefined || !pdf) return false;
+        if (marking.current) return true;
+        marking.current = true;
+        const categoryId = own?.id ?? usual;
+        if (categoryId) setLastCategory(categoryId);
+        const notesNow = () => (latest.current.doc === pdf && !pdf.loadingTask.destroyed ? latest.current.notes : null);
+        markStep(step, pdf, notesNow, { categoryId, explicitCategory: !!own, withNote })
+          .then(
+            ({ annotation, already }) => {
+              if (already) new Notice("This step is already highlighted");
+              if (!annotation || !withNote) return;
+              setSelectedId(annotation.id);
+              setNoteFocusFor(annotation.id);
+            },
+            // (Reading the page fails once the PDF is closed.)
+            (err) => latest.current.doc === pdf && !pdf.loadingTask.destroyed && reportError("Could not mark this step", err),
+          )
+          .finally(() => (marking.current = false));
+        return true;
+      },
+      deselect: () => setSelectedId(null),
       toggleCapture: () => {
         viewer.current?.clearSelection();
         setSelectionEnd(null);
@@ -265,14 +298,14 @@ export function useAnnotator({
         const some = [...names].slice(0, 3).join(", ") + (names.size > 3 ? ` and ${names.size - 3} more` : "");
         new Notice(`Notes link to what you deleted: ${some}. Undo (${keyHint("undo")}) brings it back.`);
       },
-      /** Goes to an annotation a link names, and selects it; false if it isn't there. */
-      show: (ref: string): boolean => {
+      /** Goes to an annotation a link names, and selects it; null if it isn't there. */
+      show: (ref: string): Annotation | null => {
         const l = latest.current;
         const a = l.notes.annotations.find((x) => isNamedBy(x, ref));
-        if (!a) return false;
+        if (!a) return null;
         l.selectAnnotation(a);
         if (a.placement?.status === "orphan") new Notice("This highlight wasn't found in this version of the PDF. Its text is in the annotations sidebar.");
-        return true;
+        return a;
       },
       /** Copies a link to the active annotation, or an embed of it. */
       copyLink: async (embed: boolean) => {

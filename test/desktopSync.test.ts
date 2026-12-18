@@ -13,6 +13,7 @@ import {
   parseWork,
   sameWork,
   serialiseWork,
+  viewOn,
   workIdFor,
   type CategoriesData,
   type StoredAnnotation,
@@ -548,6 +549,15 @@ describe("files that can't be used", () => {
     const annotation = a.create("w", FILE_A);
     const read = (change: object) => parseWork(JSON.stringify({ ...good, annotations: [{ ...annotation, ...change }] }));
     expect(read({}).annotations[0]).toEqual(annotation);
+    // Placed, but nowhere: listed as not found in this version, with all its own data.
+    const place = annotation.placements[FILE_A];
+    const nowhere = read({ placements: { [FILE_A]: { ...place, geometry: { rects: [] } } } });
+    expect(nowhere.annotations[0]).toEqual({
+      ...annotation,
+      placements: { [FILE_A]: { ...place, geometry: { rects: [] }, textStart: null, textEnd: null, status: "orphan" } },
+    });
+    expect(parseWork(serialiseWork(nowhere))).toEqual(nowhere);
+    expect(viewOn(nowhere, nowhere.annotations[0], "another version").fallback).toBeNull();
     for (const bad of [{ id: 1 }, { modified: "now" }, { modified: 1e300 }, { note: {} }, { placements: [] }, { placements: { f: { page: 0 } } }]) {
       expect(() => read(bad)).toThrow(/not a Tourmaline file/);
     }

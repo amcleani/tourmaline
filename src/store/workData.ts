@@ -107,7 +107,7 @@ function readPlacement(v: unknown): StoredPlacement {
   check(page >= 0, "page");
   check(isObject(v.geometry) && Array.isArray(v.geometry.rects), "geometry");
   for (const r of v.geometry.rects) check(Array.isArray(r) && r.length === 5 && r.every((n) => Number.isFinite(n)), "rectangle");
-  return {
+  const placement = {
     ...(v as unknown as StoredPlacement),
     page,
     textStart: wholeOrNull(v.textStart, "textStart"),
@@ -115,6 +115,9 @@ function readPlacement(v: unknown): StoredPlacement {
     status: text(v.status, "status") as Placement["status"],
     placedAt: whole(v.placedAt, "placedAt"),
   };
+  // Placed nowhere, whatever it says: there is nothing to draw or go to, so it is
+  // listed as not found in this version (as anchor.ts has it), not lost.
+  return v.geometry.rects.length ? placement : { ...placement, textStart: null, textEnd: null, status: "orphan" };
 }
 
 function readAnnotation(v: unknown): StoredAnnotation {

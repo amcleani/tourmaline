@@ -70,7 +70,9 @@ product requirement. New context the `when` conditions need goes in
   copies the selected annotation as Markdown, else the selected text.
 - Plain-letter shortcuts (H, N, A, 1-9, Delete) are fine: they don't fire in
   text fields. Escape is one command (`edit.cancel`) that closes/cancels
-  whatever is open; a shortcut can belong to only one command.
+  whatever is open; a shortcut can belong to only one command. What it can
+  cancel must be in its `when` too (`focusMode`, `previewOpen`...), or the
+  key never reaches it (`test/App.escape.test.tsx`).
 - The palette hides commands whose `when` is false.
 - Exception: controls that act on one specific item (the close button on a
   given tab, an entry in a list) may call a handler directly, provided a
@@ -151,20 +153,29 @@ column setting); the current step is found again by place (`stepAtPlace`),
 not number; a step chosen from the eye line (`stepAt`, which never leaves
 the page unless it has no steps) is shown by its part on that page
 (`firstRectOn`), and F starts on the toolbar's current page.
-A step is made current with `chooseStep`, which remembers its place at
+`focus/useFocusMode.ts` is all of that for one viewer (on/off, the current
+step, moving, scrolling to the eye line), used by App and by the Obsidian
+plugin; `test/focusMode.test.ts` runs it with pages arriving late.
+A step is made current with its `choose`, which remembers its place at
 once: more pages' steps can arrive before it is shown, and must find it
-again. `useFocusSteps` shows only steps from the current run (or a finished one):
+again. The chosen number belongs to one list of steps, never to the next.
+A step on a page not read yet (scrolled to, or a link's) is found by
+reading again from that page (`goTo`, `useFocusSteps`' `restart`). A link
+to a page without steps (a plate, a scanned page) leaves no step current
+and the pages undimmed (`start.stay`); the arrows go on from the eye line
+to the nearest step that way (`stepBeyond`).
+`useFocusSteps` shows only steps from the current run (or a finished one):
 turning focus mode off stops a run part-way, and its steps would start
 elsewhere. Each text step has a `range` (start/end text item and offset on
 its first page), so H/1–9/N with nothing selected turn it into a highlight
-(`markStep` in App, one at a time so a held key makes one highlight; a
+(`focus/markStep.ts`, called one at a time so a held key makes one highlight; a
 figure step into an area capture). `focus/marking.ts` (pure,
 `test/marking.test.ts`) finds the annotation already marking a step and
 where F starts (`focusStart`). Keep `steps.ts` linear: a 667-page book builds in about 0.3 s. The viewer dims every page
 except the step (`focus` prop, an SVG mask that clicks pass through) and
 `scrollToEye` puts it at the eye line. Up/Down step only when the document
 has focus; a plain-key shortcut whose command can't run keeps its usual
-meaning (so the arrows scroll outside focus mode). Settings: app state
+meaning (so the arrows scroll outside focus mode). Settings (`focus/settings.ts`): app state
 `focus.settings`; per-paper column switch `focus.columns:<work id>`.
 
 **Notes and math.** Notes are markdown edited in CodeMirror 6
@@ -511,6 +522,19 @@ one note at a time; canvases, which it doesn't have, through
 `canvasLinks.ts`, read after the notes: `allLinking` waits for them); the sidebar shows them through `AnnotationsPanel`'s
 `itemFooter`, for the mouse only since it is in a listbox option (the
 command Open a note linking to this highlight is the keyboard's).
+Find and focus mode (14g) are in the tab only, never in an embed (whose
+commands are `tabOnly`): the note around it keeps Ctrl+F, F and the
+arrows. `useFind.ts` is `useDocumentSearch` with the shared `FindBar`
+(Ctrl+F, F3, Shift+F3, Alt+Enter are `scopeKeys`; a scope key whose
+command can't run goes on to Obsidian). `useFocus.ts` is `useFocusMode`
+with the shared `FocusBar`; its arrows are `inDocument` keys, taken only
+while focus is on the pages. Settings: `FocusPreferences`
+(`focusSettings.ts`, the plugin's data; the column switch by work id). A
+link followed in focus mode makes the step there the current one
+(`goTo`). The reader's keys need focus inside it: when the element with
+focus over the pages is removed (a popover, the focus bar), `Reader` gives
+it to the document. Shared components get their key hints from `SHORTCUTS`
+(`commands.ts`) through `RegistryContext`.
 Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
 plugin built into its `.obsidian/plugins/tourmaline/`), never in the
 Academia vault; Obsidian's DevTools console refuses pasted code, so debug

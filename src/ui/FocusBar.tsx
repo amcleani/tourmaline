@@ -1,19 +1,7 @@
 import { useId } from "react";
+import { EYE_HEIGHTS, STEP_UNITS } from "../focus/settings";
 import type { StepUnit } from "../focus/steps";
 import { Icon } from "./icons";
-
-export const EYE_HEIGHTS = [
-  { value: 0.2, label: "Near the top" },
-  { value: 0.35, label: "Upper third" },
-  { value: 0.5, label: "Middle" },
-] as const;
-
-export const STEP_UNITS: { value: StepUnit; label: string }[] = [
-  { value: 1, label: "1 line" },
-  { value: 2, label: "2 lines" },
-  { value: 3, label: "3 lines" },
-  { value: "sentence", label: "Sentence" },
-];
 
 interface Props {
   unit: StepUnit;

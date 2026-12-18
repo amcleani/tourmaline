@@ -525,6 +525,25 @@ notes with math, export, and the same annotations as the desktop app.
   - Deleting a linked highlight doesn't ask, as it can be undone: a notice
     afterwards names the notes. Deletions made elsewhere aren't announced;
     the embed says the highlight is gone.
+- *Search and focus mode (14g)*:
+  - The desktop app's own, in a PDF's tab only. An embed is part of its
+    note, so Ctrl+F there searches the note, and F and the arrows are the
+    note's.
+  - Ctrl+F, F3 and Shift+F3 work wherever the cursor is in the PDF's tab;
+    F, S, the arrows, H, N, 1–9 and Escape only outside text fields, and
+    the arrows only on the pages themselves.
+  - The step size and eye line are one choice for every PDF, and the column
+    switch is each paper's, as in the desktop app. They are kept in the
+    plugin's data, not shared with the desktop app: they are about how one
+    reads on a device, not about the paper's annotations.
+  - Focus mode stays on the page shown when F is pressed. A link to a page
+    or a highlight followed meanwhile moves it there, rather than leaving
+    the place dimmed. If the page linked to has nothing to step through, it
+    stays shown, undimmed, until the next arrow.
+  - In the desktop app too, Escape now leaves focus mode and closes a link's
+    preview (in either pane); it did neither before.
+  - Replacing the PDF's file, or moving its tab to another window, opens
+    the reader again at its place, with focus mode and find off.
 - *Not in the plugin*: tabs and split view (Obsidian has both), write-back
   into PDFs, importing the PDF's own annotations, the updater, native menus.
 - *Pop-out windows* (found in 14b): a PDF in an Obsidian pop-out window
