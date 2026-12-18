@@ -7,7 +7,7 @@ import { setHostApp } from "./host";
 import { setPreamble } from "./math/engine";
 import { readVaultPreamble } from "./math/vaultPreamble";
 import { adapterFs } from "./store/fs";
-import { VaultLibrary, type Identity } from "./store/vaultLibrary";
+import { VaultLibrary, type Identity } from "../../src/store/vaultLibrary";
 import { Places } from "./places";
 import { setUpPdfJs, tearDownPdfJs } from "./pdfjs";
 import { READER_COMMANDS } from "./commands";
@@ -81,9 +81,13 @@ export default class TourmalinePlugin extends Plugin {
     );
     // Another program or device may have changed the store, or the preamble, meanwhile.
     this.registerDomEvent(window, "focus", () => {
-      void this.library.refresh();
+      this.refreshLibrary();
       void this.readPreamble();
     });
+    this.registerEvent(
+      this.app.workspace.on("window-open", (_win, popout) => this.registerDomEvent(popout, "focus", () => this.refreshLibrary())),
+    );
+    this.register(() => window.clearTimeout(this.secondLook));
     void this.readPreamble();
 
     // Before the workspace is restored, so embeds in the first notes shown are ours too.
@@ -97,6 +101,14 @@ export default class TourmalinePlugin extends Plugin {
     tearDownPdfJs();
     setLibraryBackend(null);
     setHostApp(null);
+  }
+
+  private secondLook = 0;
+  /** Takes in what changed in the store, and looks again shortly: the app just left may still be writing. */
+  private refreshLibrary() {
+    void this.library.refresh();
+    window.clearTimeout(this.secondLook);
+    this.secondLook = window.setTimeout(() => void this.library.refresh(), 1500);
   }
 
   /** The vault's math preamble, for `\` autocomplete in notes (read only). */

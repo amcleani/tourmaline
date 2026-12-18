@@ -720,8 +720,9 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   max-height: 45vh;
 }
 .note-editor .cm-editor.cm-focused { outline: 2px solid var(--focus); outline-offset: 1px; }
-.note-editor .cm-scroller { font-family: inherit; line-height: 1.45; min-height: 5.5em; }
-.note-editor .cm-content { padding: 6px 8px; caret-color: var(--text); }
+.note-editor .cm-scroller { font-family: inherit; line-height: 1.45; }
+/* (The height is the editable part's: a click anywhere in the box must focus it.) */
+.note-editor .cm-content { padding: 6px 8px; min-height: 5.5em; caret-color: var(--text); }
 .note-editor .cm-placeholder { color: var(--text-muted); }
 .cm-math { cursor: text; }
 .cm-math.display { display: block; text-align: center; margin: 2px 0; overflow-x: auto; overflow-y: hidden; }
@@ -779,6 +780,8 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   overflow: auto;
   flex: 1;
   outline-offset: -2px;
+  /* Holds the badges' hidden text: placed by the window, it would make that scroll. */
+  position: relative;
 }
 .annotation-item {
   padding: 8px 8px 8px 10px;

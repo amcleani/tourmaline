@@ -46,9 +46,9 @@ export function AnnotationPopover({
   const saved = useRef(annotation.note);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // Take outside changes (undo) unless the user is typing.
+  // Take outside changes (undo, an edit in Obsidian) unless the user is typing.
   useEffect(() => {
-    if (!noteRef.current?.hasFocus()) setDraft(annotation.note);
+    if (!noteRef.current?.hasFocus() || draftRef.current === saved.current) setDraft(annotation.note);
     saved.current = annotation.note;
   }, [annotation.note]);
 

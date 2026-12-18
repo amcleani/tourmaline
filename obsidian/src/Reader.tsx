@@ -6,12 +6,13 @@ import { eventToShortcut, normaliseShortcut } from "../../src/commands/shortcuts
 import { loadPdf } from "../../src/pdf/loader";
 import { PdfViewer, type ViewState, type ViewerHandle, type ZoomSpec } from "../../src/pdf/PdfViewer";
 import { ZOOM_STEPS, nextZoom, type Anchor } from "../../src/pdf/layout";
+import { onLibraryChange } from "../../src/platform";
 import { AnnotationsPanel } from "../../src/ui/AnnotationsPanel";
 import { READER_COMMANDS, keyHint, type ReaderCommand } from "./commands";
 import type { Scope } from "obsidian";
 import { SourcePathContext, TabScopeContext } from "./host";
 import { Icon } from "./Icon";
-import type { Identity } from "./store/vaultLibrary";
+import type { Identity } from "../../src/store/vaultLibrary";
 import { useAnnotator, type AnnotatorActions } from "./useAnnotator";
 
 /** Where a reader is, to open there again. */
@@ -171,6 +172,14 @@ export function Reader({
       cancelled = true;
     };
   }, [doc, work]);
+  // The paper was stored under another id meanwhile (VaultLibrary.join).
+  useEffect(
+    () =>
+      onLibraryChange((c) => {
+        if (c.kind === "joined") setConfirmed((now) => (now?.workId === c.from ? { workId: c.to, fileId: now.fileId } : now));
+      }),
+    [],
+  );
   const annotator = useAnnotator({ doc, work: confirmed, viewer, root, history, onError });
   const sidebar = useRef({ open: sidebarOpen, set: onSidebarOpen });
   sidebar.current = { open: sidebarOpen, set: onSidebarOpen };

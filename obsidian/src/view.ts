@@ -4,7 +4,7 @@ import { FileView, Scope, type TFile, type WorkspaceLeaf } from "obsidian";
 import { READER_COMMANDS } from "./commands";
 import { Reader, type ReaderHandle } from "./Reader";
 import { parseSubpath } from "./subpath";
-import type { Identity } from "./store/vaultLibrary";
+import type { Identity } from "../../src/store/vaultLibrary";
 import type TourmalinePlugin from "./main";
 
 export const VIEW_TYPE = "tourmaline-pdf";
@@ -48,6 +48,9 @@ export class TourmalineView extends FileView {
         if (changed === this.file) void this.onLoadFile(this.file);
       }),
     );
+    // Moved to or from a pop-out window: the reader listens to its window and
+    // draws its glyphs for that document, so it starts again (at its place).
+    this.register(this.contentEl.onWindowMigrated(() => void (this.file && this.onLoadFile(this.file))));
     this.scope = new Scope(this.app.scope);
     for (const command of READER_COMMANDS) {
       for (const [modifiers, key] of command.scopeKeys ?? []) {

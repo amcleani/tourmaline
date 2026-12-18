@@ -5,9 +5,11 @@ mod error;
 mod launch;
 mod library;
 mod pdf_annotations;
+mod sync;
 mod writeback;
 mod vault;
 mod vault_index;
+mod vault_store;
 
 use std::path::{Path, PathBuf};
 
@@ -258,6 +260,104 @@ async fn export_image(app: AppHandle, vault: PathBuf, id: String, folder: String
         vault::export_image(&vault, &folder, &name, &std::fs::read(source)?)
     })
     .await
+}
+
+// ---- Annotations shared with the Obsidian plugin (phase 14d) -----------------------
+//
+// The store (`.tourmaline/` in the chosen vault) and this library's side of
+// merging with it; src/store/desktopSync.ts does the merging.
+
+/// The papers in the vault's store, with when each file last changed.
+#[tauri::command]
+async fn vault_store_works(app: AppHandle, vault: PathBuf) -> Result<Vec<vault_store::WorkFile>> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::list_works(&vault)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_store_modified(app: AppHandle, vault: PathBuf, entry: vault_store::Entry) -> Result<Option<i64>> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::modified(&vault, &entry)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_store_read(app: AppHandle, vault: PathBuf, entry: vault_store::Entry) -> Result<Option<String>> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::read(&vault, &entry)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_store_write(app: AppHandle, vault: PathBuf, entry: vault_store::Entry, text: String) -> Result<()> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::write(&vault, &entry, &text)
+    })
+    .await
+}
+
+/// Keeps a damaged file of the store under another name.
+#[tauri::command]
+async fn vault_store_set_aside(app: AppHandle, vault: PathBuf, entry: vault_store::Entry, stamp: u64) -> Result<()> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::set_aside(&vault, &entry, stamp)
+    })
+    .await
+}
+
+/// Copies area pictures to whichever of the library and the store lacks them.
+#[tauri::command]
+async fn vault_store_attachments(app: AppHandle, vault: PathBuf, ids: Vec<String>) -> Result<()> {
+    blocking(app, move |app, db| {
+        ensure_chosen_vault(db, &vault)?;
+        vault_store::exchange_attachments(&vault, &app.state::<DataDir>().0.join("attachments"), &ids)
+    })
+    .await
+}
+
+/// A paper as the store keeps it; None if none of its files is in the vault.
+#[tauri::command]
+async fn sync_export(app: AppHandle, vault: PathBuf, work_id: String) -> Result<Option<sync::LocalWork>> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        db.export_work(&vault, &work_id)
+    })
+    .await
+}
+
+/// Writes what the store has newer into a paper (see `Db::apply_work`).
+#[tauri::command]
+async fn sync_apply(app: AppHandle, vault: PathBuf, work_id: String, patch: sync::WorkPatch) -> Result<sync::Applied> {
+    blocking(app, move |_, db| {
+        ensure_chosen_vault(db, &vault)?;
+        db.apply_work(&vault, &work_id, &patch)
+    })
+    .await
+}
+
+/// Which of these files the library has under another paper.
+#[tauri::command]
+async fn sync_foreign_files(app: AppHandle, work_id: String, file_ids: Vec<String>) -> Result<Vec<String>> {
+    blocking(app, move |_, db| db.foreign_files(&work_id, &file_ids)).await
+}
+
+#[tauri::command]
+async fn sync_categories(app: AppHandle) -> Result<sync::CategoriesData> {
+    blocking(app, move |_, db| db.categories_data()).await
+}
+
+#[tauri::command]
+async fn sync_apply_categories(app: AppHandle, data: sync::CategoriesData, base: i64) -> Result<bool> {
+    blocking(app, move |_, db| db.apply_categories(&data, base)).await
 }
 
 /// Notes (other than `except`) linking to any of these blocks.
@@ -636,6 +736,17 @@ pub fn run() {
             read_note,
             write_note,
             export_image,
+            vault_store_works,
+            vault_store_modified,
+            vault_store_read,
+            vault_store_write,
+            vault_store_set_aside,
+            vault_store_attachments,
+            sync_export,
+            sync_foreign_files,
+            sync_apply,
+            sync_categories,
+            sync_apply_categories,
             choose_export_file,
             forget_export_file,
             read_export_file,

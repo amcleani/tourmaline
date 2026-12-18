@@ -17,6 +17,8 @@ import type { VaultIndex } from "../notes/wikilinks";
 import type { WriteAnnotation } from "../annotations/writeback";
 import { sha256Hex } from "../util/hash";
 import { MemoryLibrary, type LibraryBackend, type LibraryChange } from "./memoryLibrary";
+import type { LocalLibrary } from "../store/desktopSync";
+import type { StoreFs } from "../store/fs";
 
 export { sha256Hex };
 export type { LibraryBackend, LibraryChange };
@@ -78,13 +80,57 @@ export function setLibraryBackend(b: LibraryBackend | null): void {
 
 /**
  * Calls `handler` when the library changes outside this caller: another view
- * of the same paper, or another program (the plugin's vault store). Never
- * in the desktop app, where one window owns the library.
+ * of the same paper, or another program (through the vault store).
  */
 export function onLibraryChange(handler: (change: LibraryChange) => void): () => void {
-  if (isTauri()) return () => {};
-  return library().subscribe?.(handler) ?? (() => {});
+  if (!isTauri()) return library().subscribe?.(handler) ?? (() => {});
+  changeHandlers.add(handler);
+  return () => void changeHandlers.delete(handler);
 }
+
+const changeHandlers = new Set<(change: LibraryChange) => void>();
+/** Desktop app: tells the views that sharing with the vault changed the library. */
+export function libraryChanged(change: LibraryChange): void {
+  for (const handler of [...changeHandlers]) handler(change);
+}
+
+/** Desktop app: what shares the library with the vault (store/desktopSync.ts), while a vault is chosen. */
+export interface LibrarySync {
+  /** This app changed a paper's annotations, or (null) the categories. */
+  touched(workId: string | null): void;
+  /** Before a paper's annotations are used: whether sharing changed them. */
+  opening(workId: string): Promise<boolean>;
+  flush(): Promise<void>;
+}
+let librarySync: LibrarySync | null = null;
+export function setLibrarySync(sync: LibrarySync | null): void {
+  librarySync = sync;
+}
+
+/** Takes in what the vault has for a paper being opened; true if its annotations changed. */
+export async function syncOpening(workId: string): Promise<boolean> {
+  return (await librarySync?.opening(workId)) ?? false;
+}
+
+/** Writes changes not shared with the vault yet (quitting). */
+export async function flushLibrarySync(): Promise<void> {
+  await librarySync?.flush();
+}
+
+/** The paper of each annotation seen, as some commands name only the annotation. */
+const paperOf = new Map<string, string>();
+const seen = <T extends Annotation | Annotation[]>(a: T): T => {
+  for (const x of [a].flat() as Annotation[]) paperOf.set(x.id, x.workId);
+  return a;
+};
+const touched = (annotationIds: Iterable<string>) => {
+  for (const work of new Set([...annotationIds].map((id) => paperOf.get(id)))) if (work) librarySync?.touched(work);
+};
+/** A changed annotation, once its paper is marked to be shared. */
+const changed = (a: Annotation): Annotation => {
+  touched([seen(a).id]);
+  return a;
+};
 
 /** Splits `open_document`'s response: u32 header length, JSON header, file bytes. */
 export function unpackDocument(buffer: ArrayBuffer): OpenedDocument {
@@ -148,18 +194,20 @@ export async function savePosition(workId: string, position: string): Promise<vo
 
 export async function listAnnotations(workId: string, fileId: string): Promise<Annotation[]> {
   if (!isTauri()) return library().list(workId, fileId);
-  return invoke<Annotation[]>("list_annotations", { workId, fileId });
+  return seen(await invoke<Annotation[]>("list_annotations", { workId, fileId }));
 }
 
 export async function createAnnotation(annotation: NewAnnotation): Promise<Annotation> {
   if (!isTauri()) return library().create(annotation);
-  return invoke<Annotation>("create_annotation", { annotation: annotation as unknown as Record<string, unknown> });
+  return changed(await invoke<Annotation>("create_annotation", { annotation: annotation as unknown as Record<string, unknown> }));
 }
 
 /** Imports annotations found in a PDF; each only once per paper (even after it's deleted). */
 export async function importAnnotations(annotations: NewAnnotation[]): Promise<ImportResult> {
   if (!isTauri()) return library().import(annotations);
-  return invoke<ImportResult>("import_annotations", { annotations: annotations as unknown as Record<string, unknown>[] });
+  const result = await invoke<ImportResult>("import_annotations", { annotations: annotations as unknown as Record<string, unknown>[] });
+  touched(seen(result.created).map((a) => a.id));
+  return result;
 }
 
 /**
@@ -189,7 +237,9 @@ export async function saveAnnotationsToPdf(
 export async function repairImportedNotes(repairs: { id: string; note: string }[]): Promise<string[]> {
   if (repairs.length === 0) return [];
   if (!isTauri()) return library().repairImportedNotes(repairs);
-  return invoke<string[]>("repair_imported_notes", { repairs });
+  const ids = await invoke<string[]>("repair_imported_notes", { repairs });
+  touched(ids);
+  return ids;
 }
 
 /** Keys of the annotations already imported into a paper (deleted ones too). */
@@ -207,22 +257,24 @@ export async function pdfAnnotationNames(path: string | null, fileId: string): P
 
 export async function updateAnnotation(id: string, fileId: string, edit: AnnotationEdit): Promise<Annotation> {
   if (!isTauri()) return library().update(id, fileId, edit);
-  return invoke<Annotation>("update_annotation", { id, fileId, edit: edit as unknown as Record<string, unknown> });
+  return changed(await invoke<Annotation>("update_annotation", { id, fileId, edit: edit as unknown as Record<string, unknown> }));
 }
 
 export async function deleteAnnotation(id: string): Promise<void> {
   if (!isTauri()) return library().delete(id);
-  return invoke("delete_annotation", { id });
+  await invoke("delete_annotation", { id });
+  touched([id]);
 }
 
 export async function restoreAnnotation(id: string, fileId: string): Promise<Annotation> {
   if (!isTauri()) return library().restore(id, fileId);
-  return invoke<Annotation>("restore_annotation", { id, fileId });
+  return changed(await invoke<Annotation>("restore_annotation", { id, fileId }));
 }
 
 export async function savePlacements(fileId: string, updates: PlacementUpdate[], pageHashes: PageHash[]): Promise<void> {
   if (!isTauri()) return library().savePlacements(fileId, updates, pageHashes);
-  return invoke("save_placements", { fileId, updates, pageHashes });
+  await invoke("save_placements", { fileId, updates, pageHashes });
+  touched(updates.map((u) => u.annotationId));
 }
 
 export async function listCategories(): Promise<Category[]> {
@@ -232,13 +284,17 @@ export async function listCategories(): Promise<Category[]> {
 
 export async function saveCategories(categories: Category[]): Promise<Category[]> {
   if (!isTauri()) return library().saveCategories(categories);
-  return invoke<Category[]>("save_categories", { categories });
+  const saved = await invoke<Category[]>("save_categories", { categories });
+  librarySync?.touched(null);
+  return saved;
 }
 
 /** Stores the PNG of an area annotation; resolves to its path relative to the data folder. */
 export async function saveAttachment(annotationId: string, png: Uint8Array): Promise<string> {
   if (!isTauri()) return library().saveAttachment(annotationId, png);
-  return invoke<string>("save_attachment", png, { "annotation-id": annotationId });
+  const path = await invoke<string>("save_attachment", png, { "annotation-id": annotationId });
+  touched([annotationId]);
+  return path;
 }
 
 export async function readAttachment(annotationId: string): Promise<Uint8Array> {
@@ -327,6 +383,51 @@ export async function findBlockLinks(
 ): Promise<{ path: string; blockId: string }[]> {
   if (!isTauri() || blockIds.length === 0) return [];
   return invoke("find_block_links", { vault, blockIds, except });
+}
+
+// ---- Annotations shared with the Obsidian plugin (phase 14d) ----------------------
+
+/** A file of the store as Rust names it: by kind and id, never by a path. */
+function storeEntry(path: string): { kind: "work"; id: string } | { kind: "categories" } {
+  if (path === ".tourmaline/categories.json") return { kind: "categories" };
+  const id = /^\.tourmaline\/works\/([0-9a-f-]+)\.json$/.exec(path)?.[1];
+  if (!id) throw new Error(`${path} isn't in the vault's annotation store`);
+  return { kind: "work", id };
+}
+
+/** The vault's `.tourmaline/` for VaultLibrary in the desktop app (vault_store.rs). Pictures go through exchangeAttachments. */
+export function vaultStoreFs(vault: string): StoreFs {
+  const pictures = () => Promise.reject(new Error("pictures are copied by exchangeAttachments"));
+  return {
+    read: (path) => invoke<string | null>("vault_store_read", { vault, entry: storeEntry(path) }),
+    write: (path, text) => invoke("vault_store_write", { vault, entry: storeEntry(path), text }),
+    readBinary: pictures,
+    writeBinary: pictures,
+    mtime: (path) => invoke<number | null>("vault_store_modified", { vault, entry: storeEntry(path) }),
+    list: async (folder) =>
+      (await invoke<{ id: string; modified: number }[]>("vault_store_works", { vault })).map((w) => ({
+        path: `${folder}/${w.id}.json`,
+        mtime: w.modified,
+      })),
+    // Made by the first write.
+    mkdir: async () => {},
+    rename: (from, to) => {
+      const stamp = Number(/\.damaged-(\d+)$/.exec(to)?.[1]);
+      return invoke("vault_store_set_aside", { vault, entry: storeEntry(from), stamp });
+    },
+  };
+}
+
+/** The desktop library's side of sharing with a vault (sync.rs). */
+export function desktopLibrary(vault: string): LocalLibrary {
+  return {
+    exportWork: (workId) => invoke("sync_export", { vault, workId }),
+    applyWork: (workId, patch) => invoke("sync_apply", { vault, workId, patch }),
+    foreignFiles: (workId, fileIds) => invoke("sync_foreign_files", { workId, fileIds }),
+    exchangeAttachments: (ids) => invoke("vault_store_attachments", { vault, ids }),
+    categories: () => invoke("sync_categories"),
+    applyCategories: (data, base) => invoke("sync_apply_categories", { data, base }),
+  };
 }
 
 // ---- Export to a file of the user's choice (phase 13) ----------------------------

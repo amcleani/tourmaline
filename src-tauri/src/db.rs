@@ -166,6 +166,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
     CREATE UNIQUE INDEX annotations_source ON annotations(work_id, source_nm) WHERE source_nm IS NOT NULL;
     "#,
+    // v6: when anything but its placements last changed, deleting and
+    // restoring included: the newer copy wins when a paper is merged with
+    // the vault store (phase 14d). `updated` stays "the user edited it".
+    r#"
+    ALTER TABLE annotations ADD COLUMN modified INTEGER NOT NULL DEFAULT 0;
+    UPDATE annotations SET modified = MAX(created, updated, COALESCE(deleted_at, 0));
+    "#,
 ];
 
 pub struct Db {
@@ -454,6 +461,26 @@ mod tests {
             backup_daily(&conn, &backups, day, 1).unwrap();
         }
         assert!(pre.exists(), "daily pruning must not delete pre-migration snapshots");
+    }
+
+    #[test]
+    fn annotations_from_before_sharing_get_the_time_they_last_changed() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute_batch(
+            "INSERT INTO works (id, title, created) VALUES ('w', 'w', 1);
+             INSERT INTO annotations (id, work_id, kind, block_id, created, updated, deleted_at) VALUES
+                ('kept', 'w', 'highlight', 'hl-1', 10, 20, NULL), ('gone', 'w', 'highlight', 'hl-2', 10, 20, 30);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let modified = |id: &str| -> i64 {
+            conn.query_row("SELECT modified FROM annotations WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((modified("kept"), modified("gone")), (20, 30));
     }
 
     #[test]

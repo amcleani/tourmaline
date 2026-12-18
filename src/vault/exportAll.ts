@@ -18,6 +18,8 @@ import {
   blockBasis,
   exportPlace,
   exportTitle,
+  isEditedSince,
+  isNewSince,
   settingsFor,
   templatesKey,
   type ExportPlace,
@@ -58,12 +60,11 @@ export function changesSince(
   let changed = 0;
   for (const a of live) {
     if (record.blocks[a.blockId] === undefined) {
-      if (a.created > record.exportedAt) added++;
+      if (isNewSince(record, a)) added++;
       continue;
     }
-    const edited = a.updated > (record.writtenAt?.[a.blockId] ?? record.exportedAt);
     const was = record.basis?.[a.blockId];
-    if (edited || (was !== undefined && was !== blockBasis(a, categories))) changed++;
+    if (isEditedSince(record, a) || (was !== undefined && was !== blockBasis(a, categories))) changed++;
   }
   const deleted = Object.keys(record.blocks).filter((id) => !ids.has(id)).length;
   return { added, changed, deleted, templates: record.templates !== undefined && record.templates !== templates };

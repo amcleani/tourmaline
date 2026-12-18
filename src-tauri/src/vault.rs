@@ -1,5 +1,6 @@
-//! Reading settings from the user's Obsidian vault, and the only writes into it:
-//! exported notes and images (see "Writing notes" below).
+//! Reading settings from the user's Obsidian vault, and the writes into it that
+//! the user asks for: exported notes and images (see "Writing notes" below).
+//! The annotations shared with the Obsidian plugin are in vault_store.rs.
 
 use std::path::{Path, PathBuf};
 
@@ -249,7 +250,7 @@ fn ensure_bib(path: &Path) -> Result<()> {
     }
 }
 
-fn modified_millis(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn modified_millis(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())

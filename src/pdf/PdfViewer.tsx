@@ -25,6 +25,7 @@ import type { Target } from "./outline";
 import type { PdfRect } from "./search";
 import { matchRects } from "./search";
 import { getPageText, getTextContent } from "./textCache";
+import { addEndOfContent, guardTextSelection } from "./textSelection";
 import { PDF_TO_CSS } from "./units";
 
 export interface ZoomSpec {
@@ -428,6 +429,8 @@ export function PdfViewer({
     if (info) mountedPages.current.set(index, info);
     else mountedPages.current.delete(index);
   }, []);
+
+  useEffect(() => (scrollRef.current ? guardTextSelection(scrollRef.current) : undefined), []);
 
   // Report where the selection ends once the mouse is released, so a toolbar
   // can offer to highlight it.
@@ -871,6 +874,7 @@ function PageView({
         const layer = new TextLayer({ textContentSource: content, container, viewport });
         textLayer.current = layer;
         await layer.render();
+        addEndOfContent(container);
         // The layer makes one span per text item (markers excluded), in order.
         const spans = layer.textDivs;
         let k = 0;
@@ -911,19 +915,6 @@ function PageView({
     },
     [],
   );
-
-  // pdf.js's selection styling needs a "selecting" class while the mouse is down.
-  const onPointerDown = () => {
-    const el = textRef.current;
-    if (!el) return;
-    el.classList.add("selecting");
-    const win = windowOf(el);
-    const done = () => {
-      el.classList.remove("selecting");
-      win.removeEventListener("pointerup", done);
-    };
-    win.addEventListener("pointerup", done);
-  };
 
   /** The smallest mark under the pointer, if any. */
   const markUnder = (x: number, y: number) => {
@@ -986,7 +977,7 @@ function PageView({
           )}
         </div>
       )}
-      <div ref={textRef} className="textLayer" onPointerDown={onPointerDown} />
+      <div ref={textRef} className="textLayer" />
       {viewport && focusRects && <FocusLayer width={width} height={height} rects={focusRects.map((r) => toCssRect(viewport, r))} />}
       {viewport && spots.length > 0 && (
         <div className="link-layer">
@@ -1118,7 +1109,8 @@ function CaptureLayer({
  */
 function isPageTextSelection(sel: Selection, viewer: HTMLElement): boolean {
   const inTextLayer = (node: Node | null) => {
-    const element = node instanceof Element ? node : node?.parentElement;
+    // (Not instanceof: a pop-out window has its own Element.)
+    const element = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement;
     const layer = element?.closest(".textLayer");
     return !!layer && viewer.contains(layer);
   };

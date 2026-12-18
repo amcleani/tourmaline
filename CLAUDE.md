@@ -119,6 +119,10 @@ the viewer, drawn under the text layer; clicks hit-test marks in PDF space.
 Text selections become highlights via `captureSelection` in
 `src/annotations/selection.ts` (text layer span k = k-th text item, so DOM
 points map exactly to offsets in `buildPageText`'s normalised text).
+Drags over a page's blanks go through `src/pdf/textSelection.ts`: each
+layer ends with an empty `.endOfContent` element that covers the blanks
+while the mouse is down and is moved beside the line the pointer is at (or
+the selection's end), so the browser doesn't pick text by DOM order.
 Popovers and the selection toolbar render through the viewer's per-page
 `overlay`, so they scroll with the page.
 pdf.js 6: `render({ canvas, viewport })`, documents are freed with
@@ -259,7 +263,8 @@ replacing edits inside the section (hash of what was last written, in app
 state `export.section:<work id>:<note path>`) or removing blocks any note links to
 (`find_block_links`), copy area images (`export_image`), then `write_note`
 with the SHA it read (refused if the note changed meanwhile); a section that
-wouldn't read back intact is refused before writing. The only
+wouldn't read back intact is refused before writing. Apart from the
+annotation store (Sharing with the plugin, below), the only
 vault writes are these commands in `vault.rs` (only into the chosen vault;
 outside it, only the export files the user picked, see phase 13 below): `.md` notes and
 `tourmaline-hl-xxxxxx.png` images, at plain relative paths that stay inside
@@ -277,7 +282,10 @@ choices only, starting from the default preset, or the one whose
 only). `ExportChoices` is that form, shared with `ExportPresetsEditor` in
 the export settings dialog. Each export also saves an `ExportRecord` (app
 state `export.blocks:<work id>:<note path>`: each written block's text by
-block id, and when the paper was last exported whole); `useExportStatus`
+block id, when the paper was last exported whole, and `seen`: the
+`updated` of every annotation it had then, left out ones too, because one
+made earlier in another program may arrive after the export, so times
+alone don't tell what is new; records without it go by times); `useExportStatus`
 reads it and compares it (`exportStatus`) with `renderAnnotation` of each
 annotation for the sidebar's New/Changed marks and the toolbar's "N not
 exported". Delete removes every selected annotation as one undo step. Export selected
@@ -429,17 +437,20 @@ inside the note editor's contenteditable, which doesn't count). A text field tha
 pushes a Scope while focused (the plugin's `NoteEditor`, Mod+Enter).
 Reading places are in the plugin's data (`places.ts`, by path, written
 at most every 10 s, when a PDF closes and at once on a rename).
-Annotations (14b): `store/vaultLibrary.ts` is the platform's library
+Annotations (14b): `src/store/vaultLibrary.ts` is the platform's library
 backend (`setLibraryBackend`; `LibraryBackend` in
 `src/platform/memoryLibrary.ts`, which the browser stand-in implements
-too), kept in `.tourmaline/` through Obsidian's adapter (`store/fs.ts`,
+too), kept in `.tourmaline/` through Obsidian's adapter (`obsidian/src/store/fs.ts`,
 which reaches hidden folders): `works/<work id>.json` (format and
-merge in `store/workData.ts`, pure and tested), `categories.json`,
+merge in `src/store/workData.ts`, pure and tested), `categories.json`,
 `attachments/<id>.png`. `identify` (by SHA-256, read before pdf.js takes
 the bytes and cached per path, size and mtime in main.ts; else a path a
 file of the work had, `unconfirmed` until `checkText` compares the start of
 its text with the work's other files, `version.ts`, before the Reader
-shows annotations) gives each view its work; a new work's id is
+shows annotations) gives each view its work; a paper not stored yet is looked up again on
+focus and before its first annotation (`join`: the desktop may have stored
+it under another version's id), and a `joined` change takes its open views
+to the stored one; a new work's id is
 `workIdFor(SHA-256)` and it gets a file only with its first annotation.
 A damaged file is renamed `.damaged-<time>` with a notice; `save` reads
 back what it wrote and merges again if another writer came in between. Every change
@@ -473,11 +484,49 @@ it restores, relayouts and reports only once shown. Pop-out windows: the
 viewer uses its element's own window and document (`windowOf`), never the
 globals; a PDF drawn in another document gets `disableFontFace` (loadPdf's
 `ownerDocument`) and the "print" render intent (no animation frames of a
-covered main window); `instanceof Element` fails across windows.
+covered main window); `instanceof Element` fails across windows. A tab
+moved to another window loads its file again (`onWindowMigrated`, view.ts).
 Test in `.dev-data/test-vault` (opened as its own vault in Obsidian, the
 plugin built into its `.obsidian/plugins/tourmaline/`), never in the
 Academia vault; Obsidian's DevTools console refuses pasted code, so debug
 with temporary output in the plugin itself.
+
+**Sharing with the plugin (phase 14d, `src/store/`).** For papers with a file
+in the chosen vault, the desktop library (SQLite) and the plugin's store
+(`.tourmaline/`) are kept the same. `DesktopSync` (`desktopSync.ts`) does one
+exchange at a time: `sync_export` (`sync.rs`: the paper in the store's shape,
+deleted annotations too), merge through the same `VaultLibrary` the plugin
+uses (here over Rust commands, `vaultStoreFs`), then `sync_apply` writes only
+what the library lacks (`patchFor` in `syncPlan.ts`). Each patch carries the
+`modified`/`placedAt` it was read at, and what changed since is left and
+tried again. `useVaultSync` runs it for open papers on window focus (again
+1.5 s later, as the other app may still be writing) and on blur;
+`useAnnotations` awaits `syncOpening` before imports and re-anchoring; every
+platform function that changes annotations calls `touched` (a new one must
+too), written after 150 ms. Changes coming in reach the views through
+`onLibraryChange`, as in the plugin, so undo history stays; an undo step of
+an edit holds only the fields it changed, reads the annotation from the
+library first, and leaves a field another program changed since.
+An area's picture is copied before the file that names it is written; a
+picture that can't be copied is reported and doesn't hold up the rest.
+Rules to keep: papers match by SHA-256, else same path and similar text
+(`VaultLibrary.matching`), never by id (the two apps' work ids differ);
+anything that changes an annotation in SQL sets `modified = MAX(now,
+modified + 1)`, while `updated` stays "the user edited it"; merges must give
+the same result in either order, and compare with `sameWork` (canonical
+JSON; serde_json's `float_roundtrip` keeps rectangles exact), or two
+programs rewrite each other's file for ever. A placement's `pdfRef` is kept
+whichever copy has it, but only between copies with the same `sourceNm`: a
+duplicate import loses both, so that saving into the PDF doesn't remove the
+kept one's object (`writeback_removals` checks that too). Files only the plugin saw are
+`files` rows with origin `external`; a category not known yet is a row with
+an empty name, which `list_categories` leaves out. `vault_store.rs` is the
+only code touching `.tourmaline/`: files are named by kind and UUID, links
+and junctions are refused, and what is read is validated (`parseWork`,
+`isUsable`, `sync.rs`). Damaged files are set aside after a second look; ones
+from a newer format throw `NewerFormatError` and are never written.
+Tests: `test/desktopSync.test.ts` (a desktop and a plugin on one in-memory
+vault), `sync.rs`, `vault_store.rs`.
 
 **Security.** CSP is set in `src-tauri/tauri.conf.json` (includes
 `'wasm-unsafe-eval'` for pdf.js decoders); window permissions are in

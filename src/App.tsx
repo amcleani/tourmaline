@@ -33,11 +33,13 @@ import {
   chooseVault,
   copyText,
   detachFile,
+  flushLibrarySync,
   getState,
   isTauri,
   linkCitekey,
   listCategories,
   locateWork,
+  onLibraryChange,
   onOpenFiles,
   onReaderLinks,
   onWindowClose,
@@ -94,6 +96,7 @@ import { useExportStatus } from "./vault/useExportStatus";
 import { ExportPreviewDialog } from "./ui/ExportPreviewDialog";
 import { ExportAllDialog } from "./ui/ExportAllDialog";
 import { exportPapers, papersToExport, summarise, type PaperToExport } from "./vault/exportAll";
+import { useVaultSync } from "./store/useVaultSync";
 import { useVault } from "./vault/useVault";
 import { installNativeMenu } from "./platform/menu";
 import { AnnotationPopover } from "./ui/AnnotationPopover";
@@ -454,6 +457,8 @@ export function App() {
         return tab ? persistPosition(tab) : undefined;
       }),
     );
+    // (A vault that doesn't answer mustn't keep the window open.)
+    await Promise.race([flushLibrarySync(), new Promise((resolve) => setTimeout(resolve, 3000))]);
   }, [persistPosition]);
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
@@ -678,10 +683,19 @@ export function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [lastCategory, setLastCategory] = useState<string | null>(null);
   useEffect(() => {
-    listCategories()
-      .then(setCategories)
-      .catch((e) => reportError("Could not load the categories", e));
+    const load = () =>
+      listCategories()
+        .then(setCategories)
+        .catch((e) => reportError("Could not load the categories", e));
+    void load();
+    return onLibraryChange((change) => change.kind === "categories" && void load());
   }, [reportError]);
+  // The annotations of papers in the vault are shared with the Obsidian plugin.
+  const openWorks = useMemo(
+    () => [...new Set(tabs.flatMap((t) => (t.status === "ready" && t.workId && !t.pendingVersion ? [t.workId] : [])))],
+    [tabs],
+  );
+  useVaultSync(vault, openWorks, reportMath);
   const liveCategories = useMemo(() => categories.filter((c) => !c.deleted), [categories]);
   const currentCategory =
     liveCategories.find((c) => c.id === lastCategory)?.id ?? liveCategories[0]?.id ?? null;

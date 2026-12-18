@@ -227,7 +227,7 @@ fn validate_placement(p: &Placement) -> Result<()> {
     Ok(())
 }
 
-fn validate_colour(colour: &str) -> Result<()> {
+pub(crate) fn validate_colour(colour: &str) -> Result<()> {
     let ok = colour.len() == 7 && colour.starts_with('#') && colour[1..].bytes().all(|b| b.is_ascii_hexdigit());
     if ok {
         Ok(())
@@ -244,7 +244,8 @@ fn upsert_placement(tx: &Transaction, annotation_id: &str, file_id: &str, p: &Pl
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(annotation_id, file_sha256) DO UPDATE SET
             page = excluded.page, geometry = excluded.geometry, text_start = excluded.text_start,
-            text_end = excluded.text_end, status = excluded.status, placed_at = excluded.placed_at,
+            text_end = excluded.text_end, status = excluded.status,
+            placed_at = MAX(excluded.placed_at, placed_at + 1),
             pdf_obj_ref = COALESCE(excluded.pdf_obj_ref, pdf_obj_ref)",
         params![annotation_id, file_id, p.page, p.geometry.to_string(), p.text_start, p.text_end, p.status, now, p.pdf_ref],
     )?;
@@ -276,8 +277,8 @@ fn insert_annotation(tx: &Transaction, new: &NewAnnotation, now: i64) -> Result<
     loop {
         let inserted = tx.execute(
             "INSERT INTO annotations (id, work_id, kind, category_id, colour, note_md, quote, prefix, suffix,
-                                      block_id, source, source_nm, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                      block_id, source, source_nm, created, updated, modified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 id,
                 new.work_id,
@@ -292,7 +293,8 @@ fn insert_annotation(tx: &Transaction, new: &NewAnnotation, now: i64) -> Result<
                 source,
                 new.source_nm,
                 created,
-                updated
+                updated,
+                now
             ],
         );
         match inserted {
@@ -400,7 +402,8 @@ impl Db {
             validate_colour(c)?;
         }
         let changed = self.conn().execute(
-            "UPDATE annotations SET category_id = ?2, colour = ?3, note_md = ?4, updated = ?5
+            "UPDATE annotations SET category_id = ?2, colour = ?3, note_md = ?4, updated = ?5,
+                                    modified = MAX(?5, modified + 1)
              WHERE id = ?1 AND deleted_at IS NULL",
             params![id, edit.category_id, edit.colour, edit.note, now_millis()],
         )?;
@@ -419,9 +422,9 @@ impl Db {
         let mut changed = Vec::new();
         for r in repairs {
             let n = tx.execute(
-                "UPDATE annotations SET note_md = ?2
+                "UPDATE annotations SET note_md = ?2, modified = MAX(?3, modified + 1)
                  WHERE id = ?1 AND source = 'imported' AND updated = created AND deleted_at IS NULL",
-                params![r.id, r.note],
+                params![r.id, r.note, now_millis()],
             )?;
             if n > 0 {
                 changed.push(r.id.clone());
@@ -434,15 +437,17 @@ impl Db {
     /// Soft delete; `restore_annotation` undoes it.
     pub fn delete_annotation(&self, id: &str) -> Result<()> {
         self.conn().execute(
-            "UPDATE annotations SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            "UPDATE annotations SET deleted_at = ?2, modified = MAX(?2, modified + 1) WHERE id = ?1 AND deleted_at IS NULL",
             params![id, now_millis()],
         )?;
         Ok(())
     }
 
     pub fn restore_annotation(&self, id: &str, file_id: &str) -> Result<Annotation> {
-        self.conn()
-            .execute("UPDATE annotations SET deleted_at = NULL WHERE id = ?1", [id])?;
+        self.conn().execute(
+            "UPDATE annotations SET deleted_at = NULL, modified = MAX(?2, modified + 1) WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![id, now_millis()],
+        )?;
         self.annotation(id, file_id)
     }
 
@@ -461,7 +466,7 @@ impl Db {
 
     pub fn set_annotation_image(&self, id: &str, image_path: &str) -> Result<()> {
         self.conn().execute(
-            "UPDATE annotations SET image_path = ?2, updated = ?3 WHERE id = ?1",
+            "UPDATE annotations SET image_path = ?2, updated = ?3, modified = MAX(?3, modified + 1) WHERE id = ?1",
             params![id, image_path, now_millis()],
         )?;
         Ok(())
@@ -487,11 +492,12 @@ impl Db {
             .optional()?)
     }
 
-    /// All categories in display order, including deleted ones.
+    /// All categories in display order, including deleted ones. (One without
+    /// a name stands in for a category the vault store hasn't brought yet.)
     pub fn list_categories(&self) -> Result<Vec<Category>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, colour, callout, hotkey, deleted_at IS NOT NULL FROM categories
+            "SELECT id, name, colour, callout, hotkey, deleted_at IS NOT NULL FROM categories WHERE name != ''
              ORDER BY deleted_at IS NOT NULL, sort_order, name",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -510,6 +516,16 @@ impl Db {
     /// Replaces the category list: the order given becomes the display order,
     /// and categories left out are marked deleted (annotations keep them).
     pub fn save_categories(&self, categories: &[Category]) -> Result<Vec<Category>> {
+        self.write_categories(categories, |tx| crate::sync::touch_categories(tx).map(|()| true))?;
+        self.list_categories()
+    }
+
+    /// `save_categories`, if `begin` (run first, in the same transaction) says so.
+    pub(crate) fn write_categories(
+        &self,
+        categories: &[Category],
+        begin: impl FnOnce(&Transaction) -> Result<bool>,
+    ) -> Result<bool> {
         for c in categories {
             validate_colour(&c.colour)?;
             if c.name.trim().is_empty() {
@@ -523,6 +539,9 @@ impl Db {
         {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
+            if !begin(&tx)? {
+                return Ok(false);
+            }
             // Clear keys first so swapping two categories' keys doesn't collide.
             tx.execute("UPDATE categories SET hotkey = NULL", [])?;
             tx.execute("UPDATE categories SET deleted_at = COALESCE(deleted_at, ?1)", [now])?;
@@ -549,7 +568,7 @@ impl Db {
             }
             tx.commit()?;
         }
-        self.list_categories()
+        Ok(true)
     }
 }
 

@@ -6,22 +6,25 @@ import type {
   NewAnnotation,
   PageHash,
   PlacementUpdate,
-} from "../../../src/annotations/types";
-import { DEFAULT_CATEGORIES, type LibraryBackend, type LibraryChange } from "../../../src/platform/memoryLibrary";
-import { looksLikeSamePaper } from "../../../src/annotations/version";
+} from "../annotations/types";
+import { DEFAULT_CATEGORIES, type LibraryBackend, type LibraryChange } from "../platform/memoryLibrary";
+import { looksLikeSamePaper } from "../annotations/version";
+import { areDefault, mergeCategories, parseCategories, sameCategories, serialiseCategories } from "./categoriesData";
 import type { StoreFs } from "./fs";
 import {
   FORMAT,
+  NewerFormatError,
   emptyWork,
   mergeWork,
-  parseCategories,
   parseWork,
+  sameAnnotations,
   sameWork,
   serialiseWork,
   viewOn,
   workIdFor,
   type CategoriesData,
   type StoredAnnotation,
+  type StoredFile,
   type WorkData,
 } from "./workData";
 
@@ -32,6 +35,13 @@ const CATEGORIES = `${STORE_ROOT}/categories.json`;
 
 const workPath = (id: string) => `${WORKS}/${id}.json`;
 const attachmentPath = (id: string) => `${ATTACHMENTS}/${id}.png`;
+/** Other files in the folder (a sync service's conflicting copies, damaged ones set aside) aren't works. */
+const WORK_FILE = /\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/;
+
+/** A file that can't be read may be half written: how long to wait before looking again, and how often. */
+const RETRY_MS = 200;
+const RETRIES = 2;
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 interface Cached<T> {
   data: T;
@@ -52,8 +62,9 @@ export interface Identity {
 }
 
 /**
- * The plugin's annotation library, kept in the vault (`.tourmaline/`, see
- * workData.ts). Obsidian sends no events for hidden folders, so a file is
+ * An annotation library kept in the vault (`.tourmaline/`, see workData.ts):
+ * the Obsidian plugin's own, and what the desktop app merges its library
+ * with (desktopSync.ts). Obsidian sends no events for hidden folders, so a file is
  * read again whenever its mtime changed, and merged with what this library
  * holds; every change reads (if needed), changes and writes one work file,
  * one change per work at a time. A paper gets a file only once it has an
@@ -64,6 +75,8 @@ export class VaultLibrary implements LibraryBackend {
   private byFile = new Map<string, string>();
   private byPath = new Map<string, string>();
   private ofAnnotation = new Map<string, string>();
+  /** Papers that went over to a stored one (`join`), by their old id. */
+  private joined = new Map<string, string>();
   private categories: Cached<CategoriesData> | null = null;
   /** Mtimes of the work files seen by the last scan, by path. */
   private scannedAt = new Map<string, number>();
@@ -81,6 +94,11 @@ export class VaultLibrary implements LibraryBackend {
 
   private now() {
     return (this.last = Math.max(this.clock(), this.last + 1));
+  }
+
+  /** The time of a change to something last changed at `before`: later, even if that was by a clock ahead of this one. */
+  private after(before: number) {
+    return Math.max(this.now(), before + 1);
   }
 
   subscribe(handler: (change: LibraryChange) => void): () => void {
@@ -122,13 +140,16 @@ export class VaultLibrary implements LibraryBackend {
   private scan(): Promise<void> {
     return (this.scanning ??= (async () => {
       try {
-        for (const path of await this.fs.list(WORKS)) {
-          if (!path.endsWith(".json")) continue;
-          const mtime = await this.fs.mtime(path);
-          if (mtime === null || this.scannedAt.get(path) === mtime) continue;
-          this.scannedAt.set(path, mtime);
-          const id = path.slice(WORKS.length + 1, -".json".length);
-          await this.run(id, () => this.load(id)).catch((err) => console.warn(`Tourmaline: skipped ${path}`, err));
+        for (const { path, mtime } of await this.fs.list(WORKS)) {
+          const id = WORK_FILE.exec(path)?.[1];
+          if (!id || this.scannedAt.get(path) === mtime) continue;
+          try {
+            await this.run(id, () => this.load(id));
+            this.scannedAt.set(path, mtime);
+          } catch (err) {
+            if (err instanceof NewerFormatError) this.scannedAt.set(path, mtime);
+            console.warn(`Tourmaline: skipped ${path}`, err);
+          }
         }
       } finally {
         this.scanning = null;
@@ -140,29 +161,48 @@ export class VaultLibrary implements LibraryBackend {
   private async load(workId: string): Promise<WorkData> {
     const cached = this.works.get(workId);
     const path = workPath(workId);
-    const mtime = await this.fs.mtime(path);
-    if (mtime === null) return cached?.data ?? emptyWork(workId);
-    if (cached && cached.mtime === mtime) return cached.data;
-    const text = await this.fs.read(path);
-    if (text === null) return cached?.data ?? emptyWork(workId);
-    let disk: WorkData;
-    try {
-      disk = parseWork(text);
-    } catch (err) {
-      // Cut short (a crash while writing) or not ours: keep it for the user,
-      // and go on with what this library holds, written out at the next change.
-      const aside = `${path}.damaged-${this.now()}`;
-      await this.fs.rename(path, aside);
-      this.warn(`${path} couldn't be read (${err instanceof Error ? err.message : String(err)}); it was kept as ${aside}.`);
-      this.works.set(workId, { data: cached?.data ?? emptyWork(workId), mtime: cached?.mtime === null ? null : -1 });
-      return this.works.get(workId)!.data;
+    let mtime: number | null;
+    let disk: WorkData | null = null;
+    for (let tries = 0; ; tries++) {
+      mtime = await this.fs.mtime(path);
+      if (cached && mtime !== null && cached.mtime === mtime) return cached.data;
+      const text = mtime === null ? null : await this.fs.read(path);
+      if (text === null) {
+        // Not there (any more): what this library holds is written at the next change.
+        if (cached) cached.mtime = null;
+        return cached?.data ?? emptyWork(workId);
+      }
+      try {
+        disk = { ...parseWork(text), id: workId };
+        break;
+      } catch (err) {
+        if (err instanceof NewerFormatError) {
+          // Left as it is; its PDFs aren't taken for a new paper meanwhile.
+          for (const f of err.files) this.byFile.set(f, workId);
+          throw err;
+        }
+        if (tries < RETRIES) {
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+          continue;
+        }
+        // Cut short (a crash while writing) or not ours: keep it for the user,
+        // and go on with what this library holds, written out at the next change.
+        const aside = `${path}.damaged-${this.now()}`;
+        await this.fs.rename(path, aside);
+        this.warn(`${path} couldn't be read (${message(err)}); it was kept as ${aside}.`);
+        const data = cached?.data ?? emptyWork(workId);
+        this.works.set(workId, { data, mtime: cached?.mtime === null ? null : -1 });
+        return data;
+      }
     }
     const data = cached ? mergeWork(disk, cached.data) : disk;
     this.works.set(workId, { data, mtime });
     this.index(data);
     // Changed by another program (or device): tell the views.
     if (cached && !sameWork(cached.data, data)) this.emit({ kind: "annotations", workId });
-    return data;
+    // Written over by a program that hadn't seen our last change: put that back.
+    if (!sameAnnotations(data, disk)) await this.save(data);
+    return this.works.get(workId)!.data;
   }
 
   private async save(work: WorkData) {
@@ -179,8 +219,9 @@ export class VaultLibrary implements LibraryBackend {
       const back = await this.fs.read(path);
       if (back === text || tries === 2 || back === null) break;
       try {
-        work = mergeWork(parseWork(back), work);
-      } catch {
+        work = mergeWork(work, parseWork(back));
+      } catch (err) {
+        if (err instanceof NewerFormatError) throw err;
         // Not readable: ours stands.
       }
       text = serialiseWork(work);
@@ -228,8 +269,16 @@ export class VaultLibrary implements LibraryBackend {
   async identify(fileId: string, path: string | null): Promise<Identity> {
     // One at a time, so a tab and an embed opening a new paper together agree on its id.
     return this.run("identify", async () => {
-      if (!this.byFile.has(fileId)) await this.scan();
+      // A paper not stored yet may have been since, by the desktop app or
+      // another device (which may know it by another version of its file).
+      const unsaved = (id: string | undefined) => !!id && this.works.get(id)?.mtime === null;
+      const before = this.byFile.get(fileId);
+      if (!before || unsaved(before)) await this.scan();
       const known = this.byFile.get(fileId);
+      const there = path ? this.byPath.get(path) : undefined;
+      if (known && unsaved(known) && there && there !== known && !unsaved(there)) {
+        return { workId: there, fileId, unconfirmed: true };
+      }
       if (known) {
         await this.seenAt(known, fileId, path);
         return { workId: known, fileId };
@@ -243,6 +292,7 @@ export class VaultLibrary implements LibraryBackend {
   /** A paper of its own for a file (kept here until it has an annotation). */
   private newWork(fileId: string, path: string | null, textSample?: string): Identity {
     const id = workIdFor(fileId);
+    this.joined.delete(id);
     const cached = this.works.get(id);
     const work = cached ? structuredClone(cached.data) : emptyWork(id);
     const file = (work.files[fileId] ??= { paths: [], pageHashes: {} });
@@ -259,7 +309,14 @@ export class VaultLibrary implements LibraryBackend {
    * paper's files (or none has a sample to compare), else gets a paper of
    * its own. Also keeps the sample, for the next version to be compared with.
    */
-  checkText(identity: Identity, path: string | null, sample: string): Promise<Identity> {
+  async checkText(identity: Identity, path: string | null, sample: string): Promise<Identity> {
+    const now = { ...identity, workId: this.joined.get(identity.workId) ?? identity.workId };
+    const { workId, fileId } = await this.confirm(now, path, sample);
+    // Now that its text is known, it can be told from what was stored meanwhile.
+    return { workId: await this.join(workId), fileId };
+  }
+
+  private confirm(identity: Identity, path: string | null, sample: string): Promise<Identity> {
     const { workId, fileId } = identity;
     return this.run(workId, async () => {
       const work = await this.load(workId);
@@ -275,6 +332,41 @@ export class VaultLibrary implements LibraryBackend {
       file.textSample ??= sample;
       await this.keep(next);
       return { workId, fileId };
+    });
+  }
+
+  /**
+   * A paper not stored yet may have been stored since under another id: by
+   * the desktop app, or another device, that first saw another version of
+   * its file. Views opened before that go over to the stored one, else the
+   * paper would be split for good by the first annotation made in them.
+   * Resolves to the id the paper has now.
+   */
+  private async join(id: string, look = true): Promise<string> {
+    const workId = this.joined.get(id) ?? id;
+    const unsaved = () => {
+      const own = this.works.get(workId);
+      return own?.mtime === null && own.data.annotations.length === 0 ? own : null;
+    };
+    if (!unsaved()) return workId;
+    return this.run("identify", async () => {
+      if (look) await this.scan();
+      const own = unsaved();
+      // (Null: its text isn't known yet; checkText looks again.)
+      const stored = own && (await this.storedAs(own.data.files))?.find((w) => w.id !== workId);
+      // (Another call may just have joined it.)
+      if (!stored) return this.joined.get(workId) ?? workId;
+      const to = stored.id;
+      await this.run(to, async () => {
+        const work = await this.load(to);
+        const merged = mergeWork(work, own.data);
+        if (!sameWork(merged, work)) await this.save(merged);
+        else this.index(work);
+      });
+      this.works.delete(workId);
+      this.joined.set(workId, to);
+      this.emit({ kind: "joined", from: workId, to });
+      return to;
     });
   }
 
@@ -321,11 +413,90 @@ export class VaultLibrary implements LibraryBackend {
     });
   }
 
-  /** Reads again the files of the works shown so far, and the categories, if they changed on disk (window focus). */
+  /**
+   * Reads again the files of the works shown so far, and the categories, if
+   * they changed on disk (window focus). Papers without annotations too: the
+   * desktop app may have made their first, under this id or another (`join`).
+   */
   async refresh(): Promise<void> {
-    const stored = [...this.works.entries()].filter(([, c]) => c.mtime !== null).map(([id]) => id);
-    await Promise.all(stored.map((id) => this.run(id, () => this.load(id)).catch(() => undefined)));
+    await Promise.all([...this.works.keys()].map((id) => this.run(id, () => this.load(id)).catch(() => undefined)));
+    const unsaved = [...this.works].filter(([, w]) => w.mtime === null).map(([id]) => id);
+    if (unsaved.length) await this.run("identify", () => this.scan()).catch(() => undefined);
+    for (const id of unsaved) await this.join(id, false).catch(() => undefined);
     await this.run("categories", () => this.loadCategories()).catch(() => undefined);
+  }
+
+  // ---- Another library's copy (the desktop app's, desktopSync.ts) -----------------
+
+  /**
+   * The stored papers a paper known by these files is: those with one of
+   * the files, else one that had another version at the same path and looks
+   * like the same paper (the rule of `identify` and `checkText`). Null if it
+   * can't be told yet: the text of the file at that path hasn't been read.
+   */
+  async matching(files: Record<string, StoredFile>): Promise<WorkData[] | null> {
+    await this.scan();
+    return this.storedAs(files);
+  }
+
+  /** `matching` as of the last scan. */
+  private async storedAs(files: Record<string, StoredFile>): Promise<WorkData[] | null> {
+    const ids = new Set(Object.keys(files).flatMap((f) => this.byFile.get(f) ?? []));
+    for (const id of ids) if (this.works.get(id)?.mtime === null) ids.delete(id);
+    const stored = [...this.works.values()].filter((c) => c.mtime !== null).map((c) => c.data);
+    for (const w of stored) if (Object.keys(w.files).some((f) => files[f])) ids.add(w.id);
+    if (ids.size > 0) return Promise.all([...ids].sort().map((id) => this.run(id, () => this.load(id))));
+
+    const lower = (f: StoredFile) => f.paths.map((p) => p.toLowerCase());
+    let undecided = false;
+    for (const f of Object.values(files)) {
+      const at = new Set(lower(f));
+      for (const w of stored) {
+        const versions = Object.values(w.files);
+        if (!versions.some((v) => lower(v).some((p) => at.has(p)))) continue;
+        const { textSample } = f;
+        if (textSample === undefined) undecided = true;
+        else {
+          const samples = versions.flatMap((v) => (v.textSample ? [v.textSample] : []));
+          if (samples.length === 0 || samples.some((s) => looksLikeSamePaper(s, textSample))) return [w];
+        }
+      }
+    }
+    return undecided ? null : [];
+  }
+
+  /**
+   * Merges another library's copy of a paper into its file, which is written
+   * only if that changes it (or if it has none yet and has annotations).
+   * Resolves to both made into one.
+   */
+  exchange(workId: string, theirs: WorkData): Promise<WorkData> {
+    return this.run(workId, async () => {
+      const disk = await this.load(workId);
+      const mtime = this.works.get(workId)?.mtime ?? null;
+      const merged = mergeWork(disk, { ...theirs, id: workId });
+      // (-1: a damaged file was just set aside.)
+      const write = mtime === null || mtime === -1 ? merged.annotations.some((a) => !a.deleted) : !sameWork(merged, disk);
+      if (!write) return merged;
+      await this.save(merged);
+      return this.works.get(workId)!.data;
+    });
+  }
+
+  /** The same for the categories, which get a file once they aren't just as Tourmaline came. */
+  exchangeCategories(theirs: CategoriesData): Promise<CategoriesData> {
+    return this.run("categories", async () => {
+      const disk = await this.loadCategories();
+      const stored = this.categories?.mtime != null;
+      if (!stored && areDefault(theirs.categories)) return theirs;
+      const merged = stored
+        ? mergeCategories(disk, theirs)
+        : { ...theirs, format: FORMAT, modified: theirs.modified || this.now() };
+      if (!stored || merged.modified !== disk.modified || !sameCategories(merged.categories, disk.categories)) {
+        await this.writeCategories(merged);
+      }
+      return merged;
+    });
   }
 
   // ---- Annotations (LibraryBackend) ------------------------------------------
@@ -337,8 +508,8 @@ export class VaultLibrary implements LibraryBackend {
     });
   }
 
-  create(n: NewAnnotation): Promise<Annotation> {
-    return this.change(n.workId, (work) => {
+  async create(n: NewAnnotation): Promise<Annotation> {
+    return this.change(await this.join(n.workId), (work) => {
       const now = this.now();
       const taken = new Set(work.annotations.map((a) => a.blockId));
       let blockId: string;
@@ -391,7 +562,7 @@ export class VaultLibrary implements LibraryBackend {
       const a = VaultLibrary.find(work, id);
       // Deleted meanwhile (maybe in another view): a late save mustn't bring it back.
       if (a.deleted) throw new Error("the annotation was deleted");
-      const now = this.now();
+      const now = this.after(a.modified);
       Object.assign(a, { categoryId: edit.categoryId, colour: edit.colour, note: edit.note, updated: now, modified: now });
       return viewOn(work, a, fileId);
     });
@@ -406,7 +577,7 @@ export class VaultLibrary implements LibraryBackend {
         const a = work.annotations.find((x) => x.id === id);
         if (!a || a.source !== "imported" || a.updated !== a.created || a.deleted) return false;
         a.note = note;
-        a.modified = this.now();
+        a.modified = this.after(a.modified);
         return true;
       });
       if (done) fixed.push(id);
@@ -418,7 +589,7 @@ export class VaultLibrary implements LibraryBackend {
     await this.change(this.workOf(id), (work) => {
       const a = VaultLibrary.find(work, id);
       a.deleted = true;
-      a.modified = this.now();
+      a.modified = this.after(a.modified);
     });
   }
 
@@ -426,7 +597,7 @@ export class VaultLibrary implements LibraryBackend {
     return this.change(this.workOf(id), (work) => {
       const a = VaultLibrary.find(work, id);
       a.deleted = false;
-      a.modified = this.now();
+      a.modified = this.after(a.modified);
       return viewOn(work, a, fileId);
     });
   }
@@ -439,8 +610,16 @@ export class VaultLibrary implements LibraryBackend {
     }
     for (const [workId, list] of byWork) {
       await this.change(workId, (work) => {
-        const now = this.now();
-        for (const u of list) VaultLibrary.find(work, u.annotationId).placements[fileId] = { ...u.placement, placedAt: now };
+        for (const u of list) {
+          const { placements } = VaultLibrary.find(work, u.annotationId);
+          const before = placements[fileId];
+          placements[fileId] = {
+            ...u.placement,
+            placedAt: this.after(before?.placedAt ?? 0),
+            // (The PDF object it is stays the same one wherever it is placed.)
+            ...(!u.placement.pdfRef && before?.pdfRef ? { pdfRef: before.pdfRef } : {}),
+          };
+        }
         VaultLibrary.recordHashes(work, fileId, hashes);
       });
     }
@@ -449,25 +628,46 @@ export class VaultLibrary implements LibraryBackend {
   // ---- Categories ------------------------------------------------------------------
 
   private async loadCategories(): Promise<CategoriesData> {
-    const mtime = await this.fs.mtime(CATEGORIES);
     const cached = this.categories;
-    if (mtime === null) return cached?.data ?? { format: FORMAT, modified: 0, categories: DEFAULT_CATEGORIES };
-    if (cached && cached.mtime === mtime) return cached.data;
-    const text = await this.fs.read(CATEGORIES);
-    if (text === null) return cached?.data ?? { format: FORMAT, modified: 0, categories: DEFAULT_CATEGORIES };
+    const own = () => cached?.data ?? { format: FORMAT, modified: 0, categories: DEFAULT_CATEGORIES };
+    let mtime: number | null;
     let disk: CategoriesData;
-    try {
-      disk = parseCategories(text);
-    } catch (err) {
-      const aside = `${CATEGORIES}.damaged-${this.now()}`;
-      await this.fs.rename(CATEGORIES, aside);
-      this.warn(`${CATEGORIES} couldn't be read (${err instanceof Error ? err.message : String(err)}); it was kept as ${aside}.`);
-      return cached?.data ?? { format: FORMAT, modified: 0, categories: DEFAULT_CATEGORIES };
+    for (let tries = 0; ; tries++) {
+      mtime = await this.fs.mtime(CATEGORIES);
+      if (cached && mtime !== null && cached.mtime === mtime) return cached.data;
+      const text = mtime === null ? null : await this.fs.read(CATEGORIES);
+      if (text === null) {
+        if (cached) cached.mtime = null;
+        return own();
+      }
+      try {
+        disk = parseCategories(text);
+        break;
+      } catch (err) {
+        if (err instanceof NewerFormatError) throw err;
+        if (tries < RETRIES) {
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+          continue;
+        }
+        const aside = `${CATEGORIES}.damaged-${this.now()}`;
+        await this.fs.rename(CATEGORIES, aside);
+        this.warn(`${CATEGORIES} couldn't be read (${message(err)}); it was kept as ${aside}.`);
+        if (cached) cached.mtime = null;
+        return own();
+      }
     }
-    const data = cached && cached.data.modified > disk.modified ? cached.data : disk;
+    const data = cached ? mergeCategories(disk, cached.data) : disk;
     this.categories = { data, mtime };
-    if (cached && JSON.stringify(cached.data) !== JSON.stringify(data)) this.emit({ kind: "categories" });
+    if (data.modified !== disk.modified) await this.writeCategories(data); // Written over, as in load().
+    else if (cached && !sameCategories(cached.data.categories, data.categories)) this.emit({ kind: "categories" });
     return data;
+  }
+
+  private async writeCategories(data: CategoriesData) {
+    await this.fs.mkdir(STORE_ROOT);
+    await this.fs.write(CATEGORIES, serialiseCategories(data));
+    this.categories = { data, mtime: await this.fs.mtime(CATEGORIES) };
+    this.emit({ kind: "categories" });
   }
 
   listCategories(): Promise<Category[]> {
@@ -478,18 +678,15 @@ export class VaultLibrary implements LibraryBackend {
     return this.run("categories", async () => {
       const keys = list.filter((c) => !c.deleted && c.hotkey !== null).map((c) => c.hotkey);
       if (new Set(keys).size !== keys.length) throw new Error("Two categories can't use the same key.");
-      const before = (await this.loadCategories()).categories;
+      const before = await this.loadCategories();
       const kept = new Set(list.map((c) => c.id));
-      const removed = before.filter((c) => !kept.has(c.id)).map((c) => ({ ...c, hotkey: null, deleted: true }));
+      const removed = before.categories.filter((c) => !kept.has(c.id)).map((c) => ({ ...c, hotkey: null, deleted: true }));
       const data: CategoriesData = {
         format: FORMAT,
-        modified: this.now(),
+        modified: this.after(before.modified),
         categories: [...list.map((c) => ({ ...c, name: c.name.trim() })), ...removed],
       };
-      await this.fs.mkdir(STORE_ROOT);
-      await this.fs.write(CATEGORIES, `${JSON.stringify(data, null, 1)}\n`);
-      this.categories = { data, mtime: await this.fs.mtime(CATEGORIES) };
-      this.emit({ kind: "categories" });
+      await this.writeCategories(data);
       return data.categories.map((c) => ({ ...c }));
     });
   }
@@ -504,7 +701,7 @@ export class VaultLibrary implements LibraryBackend {
     await this.change(this.workOf(id), (work) => {
       const a = VaultLibrary.find(work, id);
       a.imagePath = imagePath;
-      a.modified = this.now();
+      a.modified = this.after(a.modified);
     });
     return imagePath;
   }

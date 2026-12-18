@@ -10,6 +10,7 @@ import {
   restoreAnnotation,
   saveAttachment,
   savePlacements,
+  syncOpening,
   updateAnnotation,
 } from "../platform";
 import type { PdfRect } from "../pdf/search";
@@ -41,7 +42,8 @@ type Op =
   | { kind: "create"; id: string }
   /** One or several deleted together (undone together). */
   | { kind: "delete"; ids: string[] }
-  | { kind: "edit"; id: string; before: AnnotationEdit; after: AnnotationEdit };
+  /** Only the fields it changed: another program may change the others meanwhile. */
+  | { kind: "edit"; id: string; before: Partial<AnnotationEdit>; after: Partial<AnnotationEdit> };
 
 const UNDO_LIMIT = 100;
 
@@ -76,6 +78,9 @@ export class AnnotationHistory {
 }
 
 const editOf = (a: Annotation): AnnotationEdit => ({ categoryId: a.categoryId, colour: a.colour, note: a.note });
+const FIELDS = ["categoryId", "colour", "note"] as const;
+const only = (edit: Partial<AnnotationEdit>, fields: readonly (keyof AnnotationEdit)[]): Partial<AnnotationEdit> =>
+  Object.fromEntries(fields.map((f) => [f, edit[f]]));
 
 async function hashesFor(pdf: PDFDocumentProxy, pages: Iterable<number>): Promise<PageHash[]> {
   return Promise.all([...new Set(pages)].map(async (page) => ({ page, hash: await getPageHash(pdf, page) })));
@@ -172,6 +177,15 @@ export function useAnnotations(
     setAnnotations(next);
   }, []);
 
+  /** Shows what the library lists (call in the queue): nothing in it is deleted. */
+  const showStored = useCallback(
+    (list: Annotation[]) => {
+      for (const a of list) deleted.current.delete(a.id);
+      show(list);
+    },
+    [show],
+  );
+
   const workId = doc?.workId;
   const fileId = doc?.fileId;
   const pdf = doc?.pdf;
@@ -181,12 +195,22 @@ export function useAnnotations(
     show([]);
     if (!workId || !fileId || !pdf) return;
     let cancelled = false;
+    // In the queue, so it has every change made here, and what it lists is
+    // shown, even an annotation deleted here this session (since undone in
+    // another program).
+    const load = () =>
+      enqueue(async () => {
+        const list = await withRepairedNotes(await listAnnotations(workId, fileId));
+        if (!cancelled) showStored(list);
+      });
     (async () => {
-      const list = await withRepairedNotes(await listAnnotations(workId, fileId));
+      await load();
+      // What the vault has newer comes before anything is made of the list
+      // (imports from the PDF, placements on this version).
+      if (!cancelled && (await syncOpening(workId))) await load();
       if (cancelled) return;
-      show(list);
       setLoadedFor(`${workId}:${fileId}`);
-      const unplaced = list.filter((a) => !a.placement);
+      const unplaced = listRef.current.filter((a) => !a.placement);
       if (unplaced.length === 0) return;
       setReanchoring(true);
       const placements = await placeOnFile(pdf, fileId, unplaced);
@@ -198,7 +222,7 @@ export function useAnnotations(
     return () => {
       cancelled = true;
     };
-  }, [workId, fileId, pdf, show]);
+  }, [workId, fileId, pdf, show, showStored, enqueue]);
 
   // Changes made elsewhere (another view of the paper, another program):
   // the store is the truth, so what it lists is shown, even an annotation
@@ -214,15 +238,14 @@ export function useAnnotations(
         const unplaced = list.filter((a) => !a.placement);
         const placements = unplaced.length ? await placeOnFile(pdf, fileId, unplaced) : null;
         if (cancelled) return;
-        for (const a of list) deleted.current.delete(a.id);
-        show(list.map((a) => (placements?.has(a.id) ? { ...a, placement: placements.get(a.id)!, fallback: null } : a)));
+        showStored(list.map((a) => (placements?.has(a.id) ? { ...a, placement: placements.get(a.id)!, fallback: null } : a)));
       }).catch((err) => !cancelled && report.current("Could not load the annotations", err));
     });
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [workId, fileId, pdf, show, enqueue]);
+  }, [workId, fileId, pdf, showStored, enqueue]);
 
   /** Applies a change to the list if it still shows the same work. */
   const apply = useCallback(
@@ -270,7 +293,8 @@ export function useAnnotations(
             pageHashes: await hashesFor(d.pdf, capture.rects.map((r) => r[0])),
           });
           apply(d.workId, (list) => upsert(list, created));
-          push(d.workId, { kind: "create", id: created.id });
+          // (Its own paper: one stored under another id meanwhile, see VaultLibrary.join.)
+          push(created.workId, { kind: "create", id: created.id });
           return created;
         } catch (err) {
           report.current("Could not save the highlight", err);
@@ -326,7 +350,7 @@ export function useAnnotations(
             pageHashes: await hashesFor(d.pdf, [page]),
           });
           apply(d.workId, (list) => upsert(list, created));
-          push(d.workId, { kind: "create", id: created.id });
+          push(created.workId, { kind: "create", id: created.id });
           // The picture is what goes into the note; the annotation exists even if it fails.
           renderRegion(d.pdf, page, rect, d.ownerDocument)
             .then((png) => saveAttachment(created.id, png))
@@ -360,11 +384,12 @@ export function useAnnotations(
         const current = listRef.current.find((a) => a.id === target.id) ?? target;
         const before = editOf(current);
         const after = { ...before, ...change };
-        if (before.categoryId === after.categoryId && before.colour === after.colour && before.note === after.note) return;
+        const fields = FIELDS.filter((f) => before[f] !== after[f]);
+        if (fields.length === 0) return;
         try {
           const updated = await updateAnnotation(target.id, file, after);
           apply(target.workId, (list) => upsert(list, updated));
-          push(target.workId, { kind: "edit", id: target.id, before, after });
+          push(target.workId, { kind: "edit", id: target.id, before: only(before, fields), after: only(after, fields) });
         } catch (err) {
           report.current("Could not save the change", err);
         }
@@ -406,17 +431,40 @@ export function useAnnotations(
       if (!d) return Promise.resolve(null);
       return enqueue(async () => {
         const h = stacks(d.workId);
-        const op = (direction === "undo" ? h.undo : h.redo).pop();
-        if (!op) return null;
+        const stack = direction === "undo" ? h.undo : h.redo;
+        let stored: Annotation[] = [];
+        if (stack.at(-1)?.kind === "edit") {
+          // As they are in the library: the list may not be loaded yet, or
+          // lack what another program just changed.
+          try {
+            stored = await listAnnotations(d.workId, d.fileId);
+          } catch (err) {
+            report.current(`Could not ${direction}`, err);
+            return null;
+          }
+        }
+        let op = stack.pop();
+        // An edit of an annotation deleted meanwhile in another program can't be undone: on to the one before.
+        while (op?.kind === "edit" && !stored.some((a) => a.id === (op as Op & { kind: "edit" }).id)) op = stack.pop();
+        if (!op) {
+          history.changed();
+          return null;
+        }
         history.changed();
         const hide = (op.kind === "create") === (direction === "undo");
         try {
           if (op.kind === "edit") {
-            const updated = await updateAnnotation(op.id, d.fileId, direction === "undo" ? op.before : op.after);
+            const { id, before, after } = op;
+            const [from, to] = direction === "undo" ? [after, before] : [before, after];
+            const current = editOf(stored.find((a) => a.id === id)!);
+            // A field changed since in another program stays as it is there.
+            const fields = FIELDS.filter((f) => f in from && from[f] === current[f]);
+            if (fields.length === 0) return id;
+            const updated = await updateAnnotation(id, d.fileId, { ...current, ...only(to, fields) });
             apply(d.workId, (list) => upsert(list, updated));
-            (direction === "undo" ? h.redo : h.undo).push(op);
+            (direction === "undo" ? h.redo : h.undo).push({ kind: "edit", id, before: only(before, fields), after: only(after, fields) });
             history.changed();
-            return op.id;
+            return id;
           }
           const ids = op.kind === "delete" ? op.ids : [op.id];
           if (hide) {

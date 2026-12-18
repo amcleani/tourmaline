@@ -39,7 +39,11 @@ export interface LibraryBackend {
   subscribe?(handler: (change: LibraryChange) => void): () => void;
 }
 
-export type LibraryChange = { kind: "annotations"; workId: string } | { kind: "categories" };
+export type LibraryChange =
+  | { kind: "annotations"; workId: string }
+  | { kind: "categories" }
+  /** A paper without annotations turned out to be one stored under another id: views of it go over to that one. */
+  | { kind: "joined"; from: string; to: string };
 
 // Stand-in for the Rust library when the UI runs in a plain browser (vite dev
 // server, tests). Mirrors src-tauri/src/annotations.rs closely enough to try

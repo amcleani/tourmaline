@@ -5,8 +5,8 @@ import { AnnotationHistory, useAnnotations } from "../src/annotations/useAnnotat
 import { setLibraryBackend } from "../src/platform";
 import { sha256Hex } from "../src/util/hash";
 import type { LibraryChange } from "../src/platform/memoryLibrary";
-import type { StoreFs } from "../obsidian/src/store/fs";
-import { VaultLibrary } from "../obsidian/src/store/vaultLibrary";
+import { VaultLibrary } from "../src/store/vaultLibrary";
+import { MemoryFs } from "./memoryFs";
 import {
   mergeWork,
   parseWork,
@@ -14,47 +14,7 @@ import {
   workIdFor,
   type StoredAnnotation,
   type WorkData,
-} from "../obsidian/src/store/workData";
-
-/** A vault in memory; each write gets a later mtime, like a disk. */
-class MemoryFs implements StoreFs {
-  files = new Map<string, { data: string | Uint8Array; mtime: number }>();
-  private tick = 1000;
-  /** Runs after each text write (another program writing at the same moment). */
-  afterWrite: ((path: string) => void) | null = null;
-  async read(path: string) {
-    const f = this.files.get(path);
-    return f ? (f.data as string) : null;
-  }
-  async write(path: string, text: string) {
-    this.files.set(path, { data: text, mtime: ++this.tick });
-    this.afterWrite?.(path);
-  }
-  /** Writes as another program would (no hook). */
-  external(path: string, text: string) {
-    this.files.set(path, { data: text, mtime: ++this.tick });
-  }
-  async readBinary(path: string) {
-    const f = this.files.get(path);
-    return f ? (f.data as Uint8Array) : null;
-  }
-  async writeBinary(path: string, bytes: Uint8Array) {
-    this.files.set(path, { data: bytes, mtime: ++this.tick });
-  }
-  async mtime(path: string) {
-    return this.files.get(path)?.mtime ?? null;
-  }
-  async list(folder: string) {
-    return [...this.files.keys()].filter((p) => p.startsWith(`${folder}/`) && !p.slice(folder.length + 1).includes("/"));
-  }
-  async mkdir() {}
-  async rename(from: string, to: string) {
-    const f = this.files.get(from);
-    if (!f) throw new Error(`no ${from}`);
-    this.files.delete(from);
-    this.files.set(to, f);
-  }
-}
+} from "../src/store/workData";
 
 /** A PDF's file id: the SHA-256 of these bytes. */
 const pdf = (text: string) => sha256Hex(new TextEncoder().encode(text));
@@ -149,6 +109,64 @@ describe("vault store", () => {
     expect(await lib.list(own.workId, own.fileId)).toEqual([]);
     // And it is known as itself from then on.
     expect(await lib.identify(joined.fileId, "draft.pdf")).toEqual(own);
+  });
+
+  it("finds a paper stored meanwhile under another version of its file", async () => {
+    const fs = new MemoryFs();
+    const lib = new VaultLibrary(fs);
+    const [v1, v2] = [await pdf("v1"), await pdf("v2")];
+    // Opened here without annotations, so known only to this library...
+    const own = await lib.identify(v2, "p.pdf");
+    // ...while the desktop app, which saw the older version, stores the paper.
+    const desktop = new VaultLibrary(fs);
+    const first = await desktop.identify(v1, "p.pdf");
+    await desktop.create(newHighlight(first.workId, v1));
+    const again = await lib.identify(v2, "p.pdf");
+    expect(again).toEqual({ workId: first.workId, fileId: v2, unconfirmed: true });
+    expect(own.workId).not.toBe(first.workId);
+  });
+
+  it("takes open views to the paper the desktop app stored meanwhile from another version", async () => {
+    // The desktop app knows v1 only; the file was replaced by v2, opened here first.
+    const meanwhile = async (sample: string) => {
+      const fs = new MemoryFs();
+      const lib = new VaultLibrary(fs);
+      const [v1, v2] = [await pdf("v1"), await pdf("v2")];
+      const own = await lib.checkText(await lib.identify(v2, "p.pdf"), "p.pdf", SAMPLE_A);
+      const changes: LibraryChange[] = [];
+      lib.subscribe((c) => changes.push(c));
+      const desktop = new VaultLibrary(fs);
+      const first = await desktop.identify(v1, "p.pdf");
+      await desktop.create(newHighlight(first.workId, v1, "on v1"));
+      await desktop.checkText(first, "p.pdf", sample);
+      const joined = () => changes.filter((c) => c.kind === "joined");
+      const works = () => [...fs.files.keys()].filter((p) => p.includes("/works/"));
+      return { lib, own, first, v2, joined, works };
+    };
+    // On focus.
+    let t = await meanwhile(SAMPLE_A);
+    await t.lib.refresh();
+    expect(t.joined()).toEqual([{ kind: "joined", from: t.own.workId, to: t.first.workId }]);
+    expect((await t.lib.list(t.first.workId, t.v2)).map((a) => a.quote)).toEqual(["on v1"]);
+    expect(await t.lib.identify(t.v2, "p.pdf")).toEqual({ workId: t.first.workId, fileId: t.v2 });
+    await t.lib.refresh();
+    expect(t.joined()).toHaveLength(1);
+    // A view that hasn't gone over yet writes there too.
+    expect((await t.lib.create(newHighlight(t.own.workId, t.v2))).workId).toBe(t.first.workId);
+    expect(t.works()).toHaveLength(1);
+
+    // Or when the first highlight is made, without that.
+    t = await meanwhile(SAMPLE_A);
+    expect((await t.lib.create(newHighlight(t.own.workId, t.v2))).workId).toBe(t.first.workId);
+    expect(t.joined()).toHaveLength(1);
+    expect(t.works()).toHaveLength(1);
+
+    // Another paper under the same name stays one.
+    t = await meanwhile(SAMPLE_B);
+    await t.lib.refresh();
+    expect((await t.lib.create(newHighlight(t.own.workId, t.v2))).workId).toBe(t.own.workId);
+    expect(t.joined()).toEqual([]);
+    expect(t.works()).toHaveLength(2);
   });
 
   it("records a rename made before the store was read", async () => {
@@ -353,5 +371,81 @@ describe("several views of one paper", () => {
     await waitFor(() => expect(embed.result.current.annotations.map((x) => x.id)).toEqual([a.id]));
     expect(tab.result.current.annotations.map((x) => x.id)).toEqual([a.id]);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  /** One view of a paper with one annotation, and the store another program changes it through. */
+  async function oneView() {
+    const fs = new MemoryFs();
+    const lib = new VaultLibrary(fs);
+    setLibraryBackend(lib);
+    const { workId, fileId } = await lib.identify(await pdf("p"), "p.pdf");
+    const a = await lib.create(newHighlight(workId, fileId));
+    const other = new VaultLibrary(fs);
+    await other.identify(fileId, "p.pdf");
+    const doc = { workId, fileId, pdf: {} as PDFDocumentProxy };
+    const onError = vi.fn();
+    const view = renderHook(({ open }) => useAnnotations(open ? doc : null, onError), { initialProps: { open: true } });
+    await waitFor(() => expect(view.result.current.loaded).toBe(true));
+    const now = () => view.result.current.annotations.find((x) => x.id === a.id);
+    return { lib, other, a, fileId, view, now, onError };
+  }
+
+  it("undo only what they changed, not what another program wrote meanwhile", async () => {
+    const { lib, other, a, fileId, view, now } = await oneView();
+    await act(() => view.result.current.edit(a, { categoryId: "default-2" }));
+    await other.refresh();
+    await other.update(a.id, fileId, { categoryId: "default-2", colour: null, note: "written elsewhere" });
+    await act(() => lib.refresh());
+    await act(async () => void (await view.result.current.undo()));
+    expect(now()).toMatchObject({ categoryId: "default-1", note: "written elsewhere" });
+    await act(async () => void (await view.result.current.redo()));
+    expect(now()).toMatchObject({ categoryId: "default-2", note: "written elsewhere" });
+
+    // The same field changed there since: that stands, and the highlight too.
+    await act(() => view.result.current.edit(now()!, { note: "mine" }));
+    await other.refresh();
+    await other.update(a.id, fileId, { categoryId: "default-2", colour: null, note: "theirs" });
+    // (Even before this view has heard of it.)
+    await act(async () => void (await view.result.current.undo()));
+    expect(now()).toMatchObject({ note: "theirs" });
+    expect(view.result.current.canRedo).toBe(false);
+  });
+
+  it("show an annotation deleted here and undone elsewhere, once opened again", async () => {
+    const { lib, other, a, fileId, view, now } = await oneView();
+    await act(() => view.result.current.remove(a.id));
+    expect(now()).toBeUndefined();
+    view.rerender({ open: false });
+    await other.refresh();
+    await other.restore(a.id, fileId);
+    // (Read while no view of it was open, as the desktop app does when opening it.)
+    await lib.refresh();
+    lib.subscribe = () => () => {};
+    view.rerender({ open: true });
+    await waitFor(() => expect(now()).toBeDefined());
+  });
+
+  it("keep the undo history when undoing before the annotations are read", async () => {
+    const { lib, a, view, now, onError } = await oneView();
+    await act(() => view.result.current.edit(a, { note: "one" }));
+    await act(() => view.result.current.edit(a, { note: "two" }));
+    view.rerender({ open: false });
+    const list = lib.list.bind(lib);
+    vi.spyOn(lib, "list").mockImplementation(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return list(...args);
+    });
+    view.rerender({ open: true });
+    expect(view.result.current.annotations).toEqual([]);
+    await act(async () => void (await view.result.current.undo()));
+    expect(now()?.note).toBe("one");
+    expect(view.result.current.canUndo).toBe(true);
+
+    // Nor when they can't be read.
+    vi.spyOn(lib, "list").mockRejectedValueOnce(new Error("locked"));
+    await act(async () => void (await view.result.current.undo()));
+    expect(onError).toHaveBeenCalled();
+    await act(async () => void (await view.result.current.undo()));
+    expect(now()?.note).toBe("");
   });
 });

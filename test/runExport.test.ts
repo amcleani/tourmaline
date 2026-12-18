@@ -287,14 +287,17 @@ describe("the export record", () => {
   it("is what the sidebar status compares with: new since the last export, changed, deleted", async () => {
     const { loadExportRecord } = await import("../src/vault/runExport");
     const { exportStatus, renderAnnotation } = await import("../src/vault/export");
-    await run([highlight(1), highlight(2)]);
+    // (A page note, which this export leaves out.)
+    const left = highlight(4, { kind: "note", quote: null });
+    const only = { ...DEFAULT_PRESET, filter: { ...DEFAULT_PRESET.filter, kinds: ["highlight" as const] } };
+    await runExport({ ...job([highlight(1), highlight(2), left]), preset: only });
     const record = (await loadExportRecord("w", PATH))!;
     expect(Object.keys(record.blocks)).toEqual(["hl-000001", "hl-000002"]);
     const input = job([]).input;
     const render = (a: Annotation) => renderAnnotation(DEFAULT_EXPORT_SETTINGS, input, a);
     const later = record.exportedAt + 1;
-    const status = exportStatus(record, [highlight(1, { note: "now with a note" }), highlight(3, { created: later }), highlight(4)], render);
-    // 1 changed, 3 is new, 4 was left out before (older than the export), 2 was deleted.
+    const status = exportStatus(record, [highlight(1, { note: "now with a note" }), highlight(3, { created: later }), left], render);
+    // 1 changed, 3 is new, 4 was left out before, 2 was deleted.
     expect([...status.byId]).toEqual([
       ["id-1", "changed"],
       ["id-3", "new"],
@@ -306,6 +309,34 @@ describe("the export record", () => {
     const after = (await loadExportRecord("w", PATH))!;
     expect(after.exportedAt).toBe(record.exportedAt);
     expect(Object.keys(after.blocks)).toEqual(["hl-000001", "hl-000002", "hl-000003"]);
+  });
+});
+
+describe("annotations arriving from another program after an export", () => {
+  it("are new or changed even if made before it", async () => {
+    const { loadExportRecord } = await import("../src/vault/runExport");
+    const { exportStatus, renderAnnotation, templatesKey } = await import("../src/vault/export");
+    const { changesSince } = await import("../src/vault/exportAll");
+    await run([highlight(1, { updated: 5 })]);
+    const record = (await loadExportRecord("w", PATH))!;
+    const templates = templatesKey(DEFAULT_EXPORT_SETTINGS);
+    const status = (list: Annotation[]) =>
+      exportStatus(record, list, (a) => renderAnnotation(DEFAULT_EXPORT_SETTINGS, job([]).input, a)).byId;
+    const since = (list: Annotation[]) => changesSince({ ...record, templates }, list, [], templates);
+    const same = highlight(1, { updated: 5 });
+    expect(since([same])).toMatchObject({ added: 0, changed: 0 });
+    expect(status([same, highlight(3)]).get("id-3")).toBe("new");
+    expect(since([highlight(1, { updated: 7, note: "n" }), highlight(3)])).toMatchObject({ added: 1, changed: 1 });
+    // A record from before this was kept goes by the times, as it did.
+    const { seen: _s, ...old } = { ...record, templates };
+    expect(changesSince(old, [highlight(1, { updated: record.exportedAt + 1 }), highlight(3)], [], templates)).toMatchObject({
+      added: 0,
+      changed: 1,
+    });
+    // Export selected doesn't make the others known.
+    await runExport({ ...job([same, highlight(3), highlight(4)]), only: new Set(["id-3"]) });
+    const after = (await loadExportRecord("w", PATH))!;
+    expect(changesSince({ ...after, templates }, [same, highlight(3), highlight(4)], [], templates)).toMatchObject({ added: 1, changed: 0 });
   });
 });
 

@@ -18,6 +18,8 @@ vi.mock("../src/platform", () => ({
   quitApp: vi.fn(async () => {}),
   onWindowClose: vi.fn(async () => () => {}),
   listCategories: vi.fn(async () => []),
+  onLibraryChange: vi.fn(() => () => {}),
+  flushLibrarySync: vi.fn(async () => {}),
   saveCategories: vi.fn(async (c: unknown) => c),
   listAnnotations: vi.fn(async () => []),
   savedVault: vi.fn(async () => null),

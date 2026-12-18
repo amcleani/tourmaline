@@ -321,7 +321,7 @@ silently dropped).
 | 14a | **Obsidian plugin: viewer**: Tourmaline's view opens `.pdf` files and `![[x.pdf]]` embeds in Obsidian | In the test vault, clicking a PDF, a link `[[x.pdf#page=5]]` and an embed `![[x.pdf#page=3]]` all show Tourmaline's viewer at the right page; turning the setting off gives Obsidian's viewer back without a restart ✅ |
 | 14b | **Obsidian plugin: annotations**: highlights, categories, area capture, undo, annotations sidebar, stored in the vault | Highlights made in a full view and in an embed survive restarting Obsidian and renaming the PDF, and appear in every open view of that PDF at once ✅ |
 | 14c | **Obsidian plugin: notes and math** | A note with a preamble macro and `[[concept]]` renders as it would in an Obsidian note, the link opens the note, and the editor previews formulas in place ✅ |
-| 14d | **Shared with the desktop app** | A highlight made in Obsidian appears in the desktop app when its window regains focus, and the reverse; deleting one in either app deletes it in both |
+| 14d | **Shared with the desktop app** | A highlight made in Obsidian appears in the desktop app when its window regains focus, and the reverse; deleting one in either app deletes it in both ✅ |
 | 14e | **Obsidian plugin: export** | A highlight in Goodman2023GG in the test vault appears in `@Goodman2023GG.md` without touching the user's text; exporting from either app never mistakes the other's export for edits |
 | 14f | **Highlight links and embeds** | A note embedding `![[x.pdf#hl=…]]` shows just that passage; clicking it opens the PDF there, and the sidebar lists the notes linking to each highlight |
 | 14g | **Obsidian plugin: search and focus mode** | In a two-column paper in Obsidian, F and the arrows step in reading order and H highlights the step; Ctrl+F finds text |
@@ -417,7 +417,30 @@ notes with math, export, and the same annotations as the desktop app.
   `.tourmaline/` on opening a paper and on window focus. For each
   annotation id the newer modification time wins, and tombstones keep
   deletions. This widens the desktop's vault writes, which until now were
-  only `.md` notes and images, to `.tourmaline/`.
+  only `.md` notes and images, to `.tourmaline/`. (Decided in 14d:)
+  - The desktop app also writes after each of its own changes, and only
+    papers that are opened are exchanged: choosing a vault doesn't fill it
+    with files for the whole library.
+  - Papers correspond by a file's SHA-256, else by a path with text that
+    looks the same (the plugin's own rule); each side keeps its own work
+    id. Where one app has as two papers what the other has as one, each
+    annotation stays where it is, and new ones go by the file they are on.
+  - An annotation of the PDF's own that two desktops imported is kept once;
+    if the user changed both, both stay.
+  - Undo changes back only the fields an edit changed, and leaves one that
+    another program has changed since (that step is then dropped).
+  - What is new or changed since an export is told from the annotations
+    the paper had then (kept in the export record), not from times: one
+    made earlier elsewhere may arrive later. Records from before this go by
+    times until the paper's next whole export.
+  - Categories: the newer list wins, plus any category only the older one
+    knows. The first time, the desktop's own changes to Tourmaline's
+    default categories are kept, unless the vault changed the same one.
+  - A store file from a newer Tourmaline is left alone with a message (not
+    set aside like a damaged one), by the plugin too.
+  - Known limits: a PDF renamed in Obsidian while open in the desktop app
+    isn't shared until it is opened again there; a picture that a sync
+    service delivers after its annotation shows once the tab is shown again.
 - *Math and notes*: rendered with Obsidian's MathJax (`renderMath`),
   `MarkdownRenderer` and its link handling, so notes look like the user's
   other notes with the same preamble. The CodeMirror note editor and its

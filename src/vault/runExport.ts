@@ -212,6 +212,7 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
   const remember = async () => {
     const blocks = Object.fromEntries(written.map((a) => [a.blockId, render(a)]));
     const basis = Object.fromEntries(written.map((a) => [a.blockId, blockBasis(a, input.categories)]));
+    const seen = (list: typeof input.annotations) => Object.fromEntries(list.map((a) => [a.blockId, a.updated]));
     const next: ExportRecord = selected
       ? {
           ...record,
@@ -219,8 +220,10 @@ export async function runExport(job: ExportJob): Promise<ExportOutcome> {
           blocks: { ...known, ...blocks },
           writtenAt: { ...record?.writtenAt, ...Object.fromEntries(written.map((a) => [a.blockId, readAt])) },
           basis: { ...record?.basis, ...basis },
+          // (A record from before `seen` was kept goes on by times.)
+          ...(!record || record.seen ? { seen: { ...record?.seen, ...seen(written) } } : {}),
         }
-      : { exportedAt: readAt, blocks, basis, templates: templatesKey(settings) };
+      : { exportedAt: readAt, blocks, basis, templates: templatesKey(settings), seen: seen(input.annotations) };
     // After Export selected, the section is still the user's edit if it was one.
     if (!selected || previous === null || sectionWasOurs) await setState(sectionStateKey(job.workId, path), await sectionHash(body));
     await setState(recordKey(job.workId, path), JSON.stringify(next));

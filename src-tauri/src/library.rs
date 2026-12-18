@@ -88,8 +88,8 @@ impl Db {
             .optional()?;
         if known.is_some() {
             tx.execute(
-                "UPDATE files SET path = ?2, name = ?3, last_opened = ?4 WHERE sha256 = ?1",
-                params![file.sha256, file.path, file.name, now],
+                "UPDATE files SET path = ?2, name = ?3, last_opened = ?4, size = ?5 WHERE sha256 = ?1",
+                params![file.sha256, file.path, file.name, now, file.size as i64],
             )?;
         } else {
             let previous: Option<(String, String)> = tx
@@ -263,7 +263,9 @@ impl Db {
 
     /// A work's deleted annotations, as write-back looks for them in
     /// `file_id`: the object they are in that file, if known, and the `/NM`
-    /// they were imported or written under.
+    /// they were imported or written under. One whose object is also a live
+    /// annotation's (two copies of one import, the spare deleted) is left
+    /// out: the object stays the live one's.
     pub fn writeback_removals(&self, work_id: &str, file_id: &str) -> Result<Vec<crate::writeback::Removal>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -271,7 +273,9 @@ impl Db {
                     CASE WHEN a.source_nm LIKE 'nm:%' THEN substr(a.source_nm, 4) ELSE a.id END
              FROM annotations a
              LEFT JOIN annotation_placements p ON p.annotation_id = a.id AND p.file_sha256 = ?2
-             WHERE a.work_id = ?1 AND a.deleted_at IS NOT NULL",
+             WHERE a.work_id = ?1 AND a.deleted_at IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM annotation_placements q JOIN annotations b ON b.id = q.annotation_id
+                                WHERE q.file_sha256 = ?2 AND q.pdf_obj_ref = p.pdf_obj_ref AND b.deleted_at IS NULL)",
         )?;
         let rows = stmt.query_map(params![work_id, file_id], |r| {
             Ok(crate::writeback::Removal { pdf_ref: r.get(0)?, name: r.get(1)? })
@@ -587,6 +591,20 @@ pub(crate) mod tests {
         assert_eq!(db.writeback_removals(&v1.work_id, "a2").unwrap()[0].pdf_ref, None);
         // Opening the written file finds it.
         assert_eq!(open(&db, "a2", "/lib/a.pdf", 5).work_id, v1.work_id);
+    }
+
+    #[test]
+    fn an_object_a_live_annotation_has_is_never_removed() {
+        let db = Db::in_memory().unwrap();
+        let doc = open(&db, "a", "/lib/a.pdf", 1);
+        let make = |page| db.create_annotation(&crate::annotations::tests::highlight(&doc.work_id, "a", page)).unwrap();
+        let (kept, spare) = (make(0), make(0));
+        db.conn().execute("UPDATE annotation_placements SET pdf_obj_ref = '9R'", []).unwrap();
+        db.delete_annotation(&spare.id).unwrap();
+        assert_eq!(db.writeback_removals(&doc.work_id, "a").unwrap(), []);
+        // Once the other is deleted too, the object goes.
+        db.delete_annotation(&kept.id).unwrap();
+        assert_eq!(db.writeback_removals(&doc.work_id, "a").unwrap().len(), 2);
     }
 
     #[test]

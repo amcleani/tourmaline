@@ -1,4 +1,17 @@
-import { sha256Hex, unpackDocument } from "../src/platform";
+import {
+  deleteAnnotation,
+  libraryChanged,
+  listAnnotations,
+  onLibraryChange,
+  saveCategories,
+  savePlacements,
+  setLibrarySync,
+  sha256Hex,
+  syncOpening,
+  unpackDocument,
+  updateAnnotation,
+  vaultStoreFs,
+} from "../src/platform";
 import { MemoryLibrary } from "../src/platform/memoryLibrary";
 
 describe("sha256Hex", () => {
@@ -31,5 +44,66 @@ describe("memory library", () => {
     const saved = lib.saveCategories([a]);
     expect(saved.filter((c) => !c.deleted)).toHaveLength(1);
     expect(saved.find((c) => c.id === b.id)?.deleted).toBe(true);
+  });
+});
+
+describe("sharing with the vault, in the desktop app", () => {
+  const calls: [string, Record<string, unknown>][] = [];
+  beforeEach(() => {
+    calls.length = 0;
+    const answers: Record<string, unknown> = {
+      list_annotations: [{ id: "a1", workId: "w1" }],
+      update_annotation: { id: "a1", workId: "w1" },
+      vault_store_works: [{ id: "x", modified: 5 }],
+    };
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          calls.push([cmd, args]);
+          return answers[cmd] ?? null;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    setLibrarySync(null);
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  it("marks the paper of every change, also when the change names only the annotation", async () => {
+    const touched: (string | null)[] = [];
+    setLibrarySync({ touched: (w) => void touched.push(w), opening: async () => true, flush: async () => {} });
+    expect(await syncOpening("w1")).toBe(true);
+    await listAnnotations("w1", "f");
+    expect(touched).toEqual([]);
+    await updateAnnotation("a1", "f", { categoryId: null, colour: null, note: "" });
+    await deleteAnnotation("a1");
+    await savePlacements("f", [{ annotationId: "a1", placement: {} as never }, { annotationId: "a1", placement: {} as never }], []);
+    await saveCategories([]);
+    expect(touched).toEqual(["w1", "w1", "w1", null]);
+    setLibrarySync(null);
+    expect(await syncOpening("w1")).toBe(false);
+  });
+
+  it("tells the views what sharing changed", () => {
+    const seen = vi.fn();
+    const stop = onLibraryChange(seen);
+    libraryChanged({ kind: "categories" });
+    stop();
+    libraryChanged({ kind: "categories" });
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the store's files by kind and id, never by a path", async () => {
+    const fs = vaultStoreFs("V");
+    expect(await fs.list(".tourmaline/works")).toEqual([{ path: ".tourmaline/works/x.json", mtime: 5 }]);
+    await fs.write(".tourmaline/works/ab-1.json", "{}");
+    await fs.rename(".tourmaline/categories.json", ".tourmaline/categories.json.damaged-12");
+    expect(calls.slice(1)).toEqual([
+      ["vault_store_write", { vault: "V", entry: { kind: "work", id: "ab-1" }, text: "{}" }],
+      ["vault_store_set_aside", { vault: "V", entry: { kind: "categories" }, stamp: 12 }],
+    ]);
+    expect(() => fs.write("../x.json", "")).toThrow();
+    expect(() => fs.write(".tourmaline/works/../x.json", "")).toThrow();
   });
 });

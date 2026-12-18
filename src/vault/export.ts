@@ -629,7 +629,26 @@ export interface ExportRecord {
   basis?: Record<string, string>;
   /** templatesKey of the settings the whole export used. */
   templates?: string;
+  /**
+   * The paper's annotations when it was exported, left out ones too: each
+   * one's `updated`, by block id. Times alone can't tell what is new: an
+   * annotation made before the export in another program may arrive after
+   * it (phase 14d). Missing in older records.
+   */
+  seen?: Record<string, number>;
 }
+
+/** Made, or come from another program, since the last whole export, and not in the note. */
+export const isNewSince = (record: ExportRecord, a: Annotation): boolean =>
+  record.blocks[a.blockId] === undefined &&
+  (record.seen ? record.seen[a.blockId] === undefined : a.created > record.exportedAt);
+
+/** In the note, and edited (here or in another program) since it was written. */
+export const isEditedSince = (record: ExportRecord, a: Annotation): boolean => {
+  if (record.blocks[a.blockId] === undefined) return false;
+  const seen = record.seen?.[a.blockId];
+  return seen !== undefined ? a.updated !== seen : a.updated > (record.writtenAt?.[a.blockId] ?? record.exportedAt);
+};
 
 /**
  * What an annotation's block depends on besides the annotation's own
@@ -653,6 +672,9 @@ const stringsOf = (v: unknown) =>
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"))
     : {};
 
+const numbersOf = (v: object) =>
+  Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number"));
+
 export function parseExportRecord(json: string | null): ExportRecord | null {
   try {
     const v: unknown = json ? JSON.parse(json) : null;
@@ -660,11 +682,8 @@ export function parseExportRecord(json: string | null): ExportRecord | null {
     const r = v as Record<string, unknown>;
     if (typeof r.exportedAt !== "number" || !r.blocks || typeof r.blocks !== "object") return null;
     const record: ExportRecord = { exportedAt: r.exportedAt, blocks: stringsOf(r.blocks) };
-    if (r.writtenAt && typeof r.writtenAt === "object") {
-      record.writtenAt = Object.fromEntries(
-        Object.entries(r.writtenAt as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number"),
-      );
-    }
+    if (r.writtenAt && typeof r.writtenAt === "object") record.writtenAt = numbersOf(r.writtenAt);
+    if (r.seen && typeof r.seen === "object") record.seen = numbersOf(r.seen);
     if (r.basis && typeof r.basis === "object") record.basis = stringsOf(r.basis);
     if (typeof r.templates === "string") record.templates = r.templates;
     return record;
@@ -693,7 +712,7 @@ export function exportStatus(record: ExportRecord, annotations: readonly Annotat
     live.add(a.blockId);
     const before = record.blocks[a.blockId];
     if (before === undefined) {
-      if (a.created > record.exportedAt) byId.set(a.id, "new");
+      if (isNewSince(record, a)) byId.set(a.id, "new");
       continue;
     }
     let now: string | null;

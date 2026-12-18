@@ -11,7 +11,7 @@ import { CategoriesDialog } from "../../src/ui/CategoriesDialog";
 import { SelectionToolbar } from "../../src/ui/SelectionToolbar";
 import { trapModalFocus } from "../../src/ui/focusTrap";
 import { keyHint } from "./commands";
-import type { Identity } from "./store/vaultLibrary";
+import type { Identity } from "../../src/store/vaultLibrary";
 
 /** What the reader's commands can do now (Obsidian's palette hides the others). */
 export interface AnnotatorState {
