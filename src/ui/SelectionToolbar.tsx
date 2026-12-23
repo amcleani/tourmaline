@@ -6,12 +6,16 @@ interface Props {
   style: React.CSSProperties;
   onHighlight: (categoryId: string) => void;
   onHighlightWithNote: () => void;
+  /** Asks Claude about the selection; the desktop app only. */
+  onAsk?: () => void;
+  /** The key that does the same, as shown ("Q"). */
+  askHint?: string;
 }
 
 // Appears under a text selection: one button per category, plus highlight
 // with a note. The same actions are keys (1-9, H, N), menu items and palette
 // commands. Buttons keep the selection alive by not taking focus on mousedown.
-export function SelectionToolbar({ categories, style, onHighlight, onHighlightWithNote }: Props) {
+export function SelectionToolbar({ categories, style, onHighlight, onHighlightWithNote, onAsk, askHint }: Props) {
   const keep = (e: React.MouseEvent) => e.preventDefault();
   return (
     <div className="selection-toolbar" role="toolbar" aria-label="Highlight selection" style={style}>
@@ -40,6 +44,18 @@ export function SelectionToolbar({ categories, style, onHighlight, onHighlightWi
       >
         <Icon name="note" size={16} />
       </button>
+      {onAsk && (
+        <button
+          type="button"
+          className="icon-button"
+          onMouseDown={keep}
+          onClick={onAsk}
+          title={askHint ? `Ask about it (${askHint})` : "Ask about it"}
+          aria-label="Ask about the selection"
+        >
+          <Icon name="ask" size={16} />
+        </button>
+      )}
     </div>
   );
 }

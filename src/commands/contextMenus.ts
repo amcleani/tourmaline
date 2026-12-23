@@ -7,7 +7,7 @@ import type { Command, CommandContext, CommandRegistry } from "./registry";
 export type ContextMenuKind = "selection" | "annotation" | "page" | "tab";
 
 const MENUS: Record<ContextMenuKind, readonly string[]> = {
-  selection: ["annot.highlight", "annot.category.*", "-", "annot.editNote", "edit.copyText"],
+  selection: ["annot.highlight", "annot.category.*", "-", "annot.editNote", "edit.copyText", "-", "ask.ask", "ask.explain", "ask.define"],
   annotation: ["annot.editNote", "annot.category.*", "-", "annot.copyMarkdown", "annot.copyLink", "annot.openLinkedNote", "export.selected", "-", "annot.delete"],
   tab: [
     "file.closeTab",
@@ -27,6 +27,9 @@ const MENUS: Record<ContextMenuKind, readonly string[]> = {
   page: [
     "nav.back",
     "nav.forward",
+    "-",
+    "ask.ask",
+    "ask.summarise",
     "-",
     "annot.captureArea",
     "nav.find",

@@ -657,8 +657,8 @@ async fn assistant_start(app: AppHandle, chat: String, options: assistant::Optio
 }
 
 #[tauri::command]
-async fn assistant_send(app: AppHandle, chat: String, text: String) -> Result<()> {
-    blocking(app, move |app, _| app.state::<assistant::Chats>().send(&chat, &text)).await
+async fn assistant_send(app: AppHandle, chat: String, content: Vec<assistant::Content>) -> Result<()> {
+    blocking(app, move |app, _| app.state::<assistant::Chats>().send(&chat, &content)).await
 }
 
 #[tauri::command]

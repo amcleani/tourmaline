@@ -17,6 +17,7 @@ const paper: Paper = {
   authors: null,
   pageCount: 1,
   pageText: async () => "Some text that is long enough not to be a scan, surely.",
+  picture: async () => "PNG",
   label: () => null,
 };
 const READY: AskStatus = { problem: null, version: "2.1.332", plan: "max", method: "claude.ai", detail: null };
@@ -29,7 +30,7 @@ beforeEach(() => {
   sent = [];
   const processes: AskProcesses = {
     start: async (_c, _o, onEvent) => void (emit = onEvent),
-    send: async (_c, text) => void sent.push(text),
+    send: async (_c, content) => void sent.push(content.map((c) => (c.type === "text" ? c.text : "[picture]")).join(" ")),
     interrupt: async () => {},
     close: async () => {},
     closeAll: async () => {},
@@ -39,6 +40,7 @@ beforeEach(() => {
 
 const wantsFocus = { current: false };
 const onStop = vi.fn(() => asker.stop("a"));
+const onLeave = vi.fn();
 const panel = (props: { status?: AskStatus | null; settings?: AskSettings } = {}) => (
   <>
     <button type="button">Page</button>
@@ -53,6 +55,10 @@ const panel = (props: { status?: AskStatus | null; settings?: AskSettings } = {}
       wantsFocus={wantsFocus}
       onSettings={() => {}}
       onCheckAgain={() => {}}
+      about={null}
+      onForgetAbout={() => {}}
+      onReady={() => {}}
+      onLeave={onLeave}
       onAsk={(q) => void asker.ask("a", paper, 0, q, on)}
       onStop={onStop}
       onNewChat={() => asker.clear("a")}
@@ -68,6 +74,8 @@ describe("the Ask panel", () => {
     fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
     fireEvent.keyDown(box(), { key: "Enter", altKey: true });
     expect(asker.chat("a").messages).toHaveLength(0);
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(onLeave).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(box(), { key: "Enter" });
     expect(box().value).toBe("");
     await vi.waitFor(() => expect(sent).toHaveLength(1));

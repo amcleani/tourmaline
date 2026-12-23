@@ -69,6 +69,10 @@ export interface AppActions {
   redo: () => void;
   toggleAnnotations: () => void;
   toggleAsk: () => void;
+  askAbout: () => void;
+  askExplain: () => void;
+  askDefine: () => void;
+  askSummarise: () => void;
   stopAnswer: () => void;
   newChat: () => void;
   resetPanels: () => void;
@@ -380,10 +384,44 @@ export function appCommands(a: AppActions): Command[] {
       run: a.toggleAsk,
     },
     {
+      id: "ask.ask",
+      title: "Ask about the selection or this page…",
+      keywords: ["question", "claude", "ai", "passage", "sentence", "step", "figure"],
+      shortcut: "Q",
+      icon: "ask",
+      menu: { menu: "Ask", group: 1, order: 2 },
+      when: hasDocument,
+      run: a.askAbout,
+    },
+    {
+      id: "ask.explain",
+      title: "Explain the selection or this page",
+      keywords: ["ask", "question", "claude", "meaning", "clarify"],
+      menu: { menu: "Ask", group: 2, order: 1 },
+      when: (ctx) => ctx.hasDocument && !ctx.askBusy,
+      run: a.askExplain,
+    },
+    {
+      id: "ask.define",
+      title: "Define the terms in the selection or this page",
+      keywords: ["ask", "question", "claude", "definition", "glossary", "vocabulary"],
+      menu: { menu: "Ask", group: 2, order: 2 },
+      when: (ctx) => ctx.hasDocument && !ctx.askBusy,
+      run: a.askDefine,
+    },
+    {
+      id: "ask.summarise",
+      title: "Summarise this page",
+      keywords: ["ask", "question", "claude", "summary", "summarize", "gist"],
+      menu: { menu: "Ask", group: 2, order: 3 },
+      when: (ctx) => ctx.hasDocument && !ctx.askBusy,
+      run: a.askSummarise,
+    },
+    {
       id: "ask.stop",
       title: "Stop answering",
       keywords: ["ask", "cancel", "interrupt", "claude"],
-      menu: { menu: "Ask", group: 2, order: 1 },
+      menu: { menu: "Ask", group: 3, order: 1 },
       when: (ctx) => ctx.hasDocument && ctx.askBusy,
       run: a.stopAnswer,
     },
@@ -391,7 +429,7 @@ export function appCommands(a: AppActions): Command[] {
       id: "ask.newChat",
       title: "New chat about this paper",
       keywords: ["ask", "clear", "forget", "claude", "start again"],
-      menu: { menu: "Ask", group: 2, order: 2 },
+      menu: { menu: "Ask", group: 3, order: 2 },
       when: (ctx) => ctx.hasDocument && ctx.hasChat,
       run: a.newChat,
     },

@@ -107,6 +107,8 @@ import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
 import { usePanelWidths } from "./app/panels";
 import { useAsk, useAsker } from "./ask/useAsk";
 import type { Paper } from "./ask/context";
+import { readyQuestion, stepPassage, textPassage, type Passage, type ReadyQuestion } from "./ask/passage";
+import { pagePicture } from "./ask/picture";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
 import { CommandPalette } from "./ui/CommandPalette";
 import { ContextMenu } from "./ui/ContextMenu";
@@ -605,6 +607,8 @@ export function App() {
         if (draft) askDrafts.current.set(info.workId, draft);
         askDrafts.current.delete(tab.workId);
         asker.move(tab.workId, info.workId);
+        const from = tab.workId;
+        setAskAbout((about) => (about?.work === from ? { ...about, work: info.workId } : about));
       }
       // Switch to the paper the file now belongs to at once, so nothing made
       // meanwhile lands on a work it has left.
@@ -824,6 +828,7 @@ export function App() {
   );
 
   /** Popovers drawn over a page: the selection toolbar and the selected annotation. */
+  const askShortcut = registry.get("ask.ask")?.shortcut;
   const overlay = (page: number, toCss: (r: PdfRect) => { left: number; top: number; width: number; height: number }) => {
     const parts: React.ReactNode[] = [];
     if (selectionEnd?.page === page && !captureMode) {
@@ -835,6 +840,8 @@ export function App() {
           style={{ left: r.left + r.width, top: r.top + r.height + 6 }}
           onHighlight={(id) => void highlightSelection(id)}
           onHighlightWithNote={() => void highlightSelection(currentCategory, true)}
+          onAsk={() => registry.execute("ask.ask", "other")}
+          askHint={askShortcut && formatShortcut(askShortcut)}
         />,
       );
     }
@@ -926,7 +933,10 @@ export function App() {
 
   const assistant = useAsk(asker, activeWork, rightPanel === "ask" && !!activePdf);
   const askWantsFocus = useRef(false);
-  const askQuestion = (question: string) => {
+  /** What the next question is about, shown over the question box; the paper it is in. */
+  const [askAbout, setAskAbout] = useState<{ work: string; passage: Passage } | null>(null);
+  const aboutHere = askAbout && askAbout.work === activeWork ? askAbout.passage : null;
+  const askQuestion = (question: string, about: Passage | null) => {
     if (!activePdf || !activeTab || !activeWork || !activeFile || !assistant.settings) return;
     const pdf = activePdf;
     const { name, labels, citekey } = activeTab;
@@ -937,9 +947,40 @@ export function App() {
       authors: (entry && authorString(entry)) ?? null,
       pageCount: pdf.numPages,
       pageText: async (page) => (await whileOpen(pdf, getPageLines(pdf, page, detectColumns))).lines.map((l) => l.text).join("\n"),
+      picture: (page, rect) => pagePicture(pdf, page, rect),
       label: (page) => labels?.[page] ?? null,
     };
-    void asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings);
+    setAskAbout(null);
+    void asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings, about);
+  };
+  /** The selected text, else focus mode's step, as something to ask about. */
+  const passageNow = async (): Promise<Passage | null> => {
+    const pdf = activePdf;
+    // (At once: what is selected goes when focus moves.)
+    const capture = selectionEnd ? viewerRef.current?.captureSelection() : null;
+    if (!pdf) return null;
+    if (capture) return textPassage(pdf, capture);
+    return focus.active && focus.step ? stepPassage(pdf, focus.step) : null;
+  };
+  /** Q, or one of the questions that need no typing (`ready`). */
+  const askCommand = async (ready: ReadyQuestion | null) => {
+    const work = activeWork;
+    if (!work) return;
+    try {
+      const about = ready === "summarise" ? null : ((await passageNow()) ?? aboutHere);
+      if (latest.current.activeTab?.workId !== work) return;
+      const question = ready && readyQuestion(ready, about);
+      askWantsFocus.current = true;
+      setRightPanel("ask");
+      // Not turned on yet: the question waits in the box.
+      if (question && latest.current.assistant.settings?.on) latest.current.askQuestion(question, about);
+      else {
+        if (question) askDrafts.current.set(work, question);
+        if (about) setAskAbout({ work, passage: about });
+      }
+    } catch (e) {
+      reportError("Could not read the selection", e);
+    }
   };
 
   const pageLabelOf = (tab: Tab | null, a: Annotation) => {
@@ -1592,6 +1633,8 @@ export function App() {
   // Actions read the latest state through a ref, so commands register once.
   const latest = useRef({
     assistant,
+    askQuestion,
+    askCommand,
     rightPanel,
     activeTab,
     status,
@@ -1631,6 +1674,8 @@ export function App() {
   });
   latest.current = {
     assistant,
+    askQuestion,
+    askCommand,
     rightPanel,
     activeTab,
     status,
@@ -1828,6 +1873,10 @@ export function App() {
       },
       toggleAnnotations: () => togglePanel("annotations"),
       toggleAsk: () => togglePanel("ask"),
+      askAbout: () => latest.current.askCommand(null),
+      askExplain: () => latest.current.askCommand("explain"),
+      askDefine: () => latest.current.askCommand("define"),
+      askSummarise: () => latest.current.askCommand("summarise"),
       stopAnswer: () => {
         const work = latest.current.activeTab?.workId;
         if (work) asker.stop(work);
@@ -2442,7 +2491,11 @@ export function App() {
                     wantsFocus={askWantsFocus}
                     onSettings={assistant.change}
                     onCheckAgain={assistant.checkAgain}
-                    onAsk={askQuestion}
+                    about={aboutHere}
+                    onForgetAbout={() => setAskAbout(null)}
+                    onReady={(which) => registry.execute(`ask.${which}`, "other")}
+                    onLeave={() => viewerRef.current?.focus()}
+                    onAsk={(question) => askQuestion(question, aboutHere)}
                     onStop={() => registry.execute("ask.stop", "other")}
                     onNewChat={() => registry.execute("ask.newChat", "other")}
                   />

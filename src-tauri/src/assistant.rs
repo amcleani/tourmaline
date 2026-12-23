@@ -241,6 +241,15 @@ pub enum Event {
     Exit { detail: String },
 }
 
+/// A part of a message from the reader.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Content {
+    Text { text: String },
+    /// A PNG in base64.
+    Image { png: String },
+}
+
 struct Chat {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
@@ -335,10 +344,19 @@ impl Chats {
     }
 
     /// Sends the reader's message.
-    pub fn send(&self, id: &str, text: &str) -> Result<()> {
+    pub fn send(&self, id: &str, content: &[Content]) -> Result<()> {
+        let content: Vec<Value> = content
+            .iter()
+            .map(|c| match c {
+                Content::Text { text } => json!({ "type": "text", "text": text }),
+                Content::Image { png } => {
+                    json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png } })
+                }
+            })
+            .collect();
         self.get(id)?.write(&json!({
             "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+            "message": { "role": "user", "content": content },
             "parent_tool_use_id": null,
         }))
     }
@@ -373,6 +391,10 @@ mod tests {
 
     fn options(model: &str, effort: &str) -> Options {
         Options { model: model.into(), effort: effort.into(), instructions: "Be brief.".into() }
+    }
+
+    fn text(t: &str) -> Content {
+        Content::Text { text: t.into() }
     }
 
     #[test]
@@ -438,14 +460,15 @@ mod tests {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
         chats.run("paper".into(), echo(), move |e| drop(tx.send(e))).unwrap();
-        chats.send("paper", "Why \"this\"?\nAnd ünïcode").unwrap();
+        chats.send("paper", &[Content::Image { png: "AAAA".into() }, text("Why \"this\"?\nAnd ünïcode")]).unwrap();
         // (findstr may hold its output until its input ends.)
         *lock(&chats.get("paper").unwrap().stdin) = None;
         let Event::Line { line } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("ended") };
         let sent: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(sent["message"]["content"][0]["text"], "Why \"this\"?\nAnd ünïcode");
+        assert_eq!(sent["message"]["content"][1]["text"], "Why \"this\"?\nAnd ünïcode");
+        assert_eq!(sent["message"]["content"][0]["source"]["data"], "AAAA");
         assert!(matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Event::Exit { .. }));
-        assert!(chats.send("paper", "gone").is_err());
+        assert!(chats.send("paper", &[text("gone")]).is_err());
     }
 
     #[test]
@@ -468,7 +491,7 @@ mod tests {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
         chats.start("a".into(), &options("haiku", "low"), dir.path(), move |e| drop(tx.send(e))).unwrap();
-        chats.send("a", "Say only the word apple.").unwrap();
+        chats.send("a", &[text("Say only the word apple.")]).unwrap();
         loop {
             match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Exit { detail } => panic!("{detail}"),

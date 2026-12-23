@@ -1,5 +1,6 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Asker, Message } from "../ask/asker";
+import type { Passage, ReadyQuestion } from "../ask/passage";
 import type { Limit } from "../ask/protocol";
 import { EFFORTS, MODELS, type AskEffort, type AskModel, type AskSettings } from "../ask/settings";
 import { NoteView } from "../notes/NoteView";
@@ -21,6 +22,12 @@ interface Props {
   wantsFocus: React.RefObject<boolean>;
   onSettings: (settings: AskSettings) => void;
   onCheckAgain: () => void;
+  /** What the question will be about: a passage chosen with Q. */
+  about: Passage | null;
+  onForgetAbout: () => void;
+  onReady: (question: ReadyQuestion) => void;
+  /** Escape: back to the paper. */
+  onLeave: () => void;
   onAsk: (question: string) => void;
   onStop: () => void;
   onNewChat: () => void;
@@ -109,7 +116,7 @@ function Problem({ status }: { status: AskStatus }) {
 
 const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
-function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
+function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
   useSyncExternalStore(asker.subscribe, asker.getVersion);
   const chat = asker.chat(paper);
   const id = useId();
@@ -176,7 +183,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
         <div ref={content}>
         {count === 0 && <p className="muted">Ask anything about this paper. Claude has read it and knows which page you are on.</p>}
         {chat.messages.map((m) => (
-          <Exchange key={m.id} message={m} page={pageLabel(m.page)} />
+          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} />
         ))}
         {chat.busy && chat.busy !== "writing" && <p className="ask-busy muted">{BUSY[chat.busy]}</p>}
         </div>
@@ -188,7 +195,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
         <p className="ask-gap small">
           {chat.gap === "part"
             ? "This document is too long to send whole: Claude has the pages around the one you were on."
-            : "This PDF has no text Claude can read; it is probably a scan."}
+            : "This PDF has no text, so it is probably a scan: Claude sees only the pages you ask about."}
         </p>
       )}
       <form
@@ -198,6 +205,32 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
           send();
         }}
       >
+        {about && (
+          <div className="ask-about">
+            <PassageQuote passage={about} page={pageLabel(about.page)} />
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => {
+                onForgetAbout();
+                document.getElementById(`${id}-question`)?.focus();
+              }}
+              title="Don’t ask about this passage"
+              aria-label="Don’t ask about this passage"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        )}
+        {!chat.busy && !draft && (
+          <div className="ask-ready">
+            {(about ? (["explain", "define"] as const) : (["summarise", "define"] as const)).map((which) => (
+              <button key={which} type="button" className="chip" onClick={() => onReady(which)}>
+                {READY[which]}
+              </button>
+            ))}
+          </div>
+        )}
         <label className="visually-hidden" htmlFor={`${id}-question`}>
           Question about this paper
         </label>
@@ -205,10 +238,15 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
           id={`${id}-question`}
           className="text-input ask-question"
           rows={3}
-          placeholder="Ask about this paper"
+          placeholder={about ? (about.kind === "figure" ? "Ask about this figure" : "Ask about this passage") : "Ask about this paper"}
           value={draft}
           onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onLeave();
+              return;
+            }
             // Shift+Enter starts a new line. (Enter that ends composing a character doesn't send.)
             // Alt+Enter is a command's.
             if (e.key !== "Enter" || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
@@ -273,12 +311,19 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
   );
 }
 
+const READY: Record<ReadyQuestion, string> = { explain: "Explain", define: "Define the terms", summarise: "Summarise this page" };
+
+function PassageQuote({ passage, page }: { passage: Passage; page: string }) {
+  return passage.kind === "figure" ? <p className="ask-quote">The figure on page {page}</p> : <blockquote className="ask-quote">{passage.text}</blockquote>;
+}
+
 /** (Memo: only the last one changes while an answer comes in.) */
 const Exchange = memo(function Exchange({ message, page }: { message: Message; page: string }) {
   return (
     <article className="ask-exchange" aria-label={`Question on page ${page}`}>
       <div className="ask-asked">
         <span className="small muted">Page {page}</span>
+        {message.about && <PassageQuote passage={message.about} page={page} />}
         <p>{message.question}</p>
       </div>
       {message.answer && <NoteView text={message.answer} className="ask-answer" />}

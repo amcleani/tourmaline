@@ -1,5 +1,6 @@
-import type { AskProcessEvent, AskProcesses } from "../platform/ask";
+import type { AskContent, AskProcessEvent, AskProcesses } from "../platform/ask";
 import { INSTRUCTIONS, openingText, PAPER_BUDGET, questionText, readPaper, type Paper, type PageOfText, type Turn } from "./context";
+import type { Passage } from "./passage";
 import { readLine, type Limit } from "./protocol";
 import type { AskSettings } from "./settings";
 
@@ -12,6 +13,7 @@ import type { AskSettings } from "./settings";
 export interface Message {
   id: number;
   question: string;
+  about: Passage | null;
   /** The page on screen when it was asked (0-based). */
   page: number;
   answer: string;
@@ -45,7 +47,9 @@ const SCANNED = 40;
 interface Process {
   /** The model, the effort and the version of the paper it was started with. */
   settings: string;
+  /** Pages whose text, and whose picture, it has been sent. */
   sent: Set<number>;
+  pictured: Set<number>;
   used: number;
   idle?: ReturnType<typeof setTimeout>;
   stopping?: ReturnType<typeof setTimeout>;
@@ -111,13 +115,14 @@ export class Asker {
     return last?.id === id && last.state === "answering";
   }
 
-  async ask(paper: string, source: Paper, page: number, question: string, settings: AskSettings): Promise<void> {
+  /** `about`: the passage the question is about; `page`: the one on screen. */
+  async ask(paper: string, source: Paper, page: number, question: string, settings: AskSettings, about: Passage | null = null): Promise<void> {
     if (this.chat(paper).busy || !question.trim()) return;
     const earlier: Turn[] = this.chat(paper)
       .messages.filter((m) => m.answer.trim())
-      .map((m) => ({ question: m.question, answer: m.answer }));
+      .map((m) => ({ about: m.about, question: m.question, answer: m.answer }));
     const id = this.nextId++;
-    const message: Message = { id, question: question.trim(), page, answer: "", state: "answering", error: null };
+    const message: Message = { id, question: question.trim(), about, page, answer: "", state: "answering", error: null };
     this.update(paper, { messages: [...this.chat(paper).messages, message], busy: "reading" });
     try {
       const wanted = [settings.model, settings.effort, source.version].join(" ");
@@ -126,21 +131,22 @@ export class Asker {
         this.end(paper);
         process = undefined;
       }
-      let text: string;
+      // What the question is about is what Claude must have, wherever the reader is by now.
+      const at = about?.page ?? page;
+      let opening = "";
       let pages: PageOfText[];
       if (process) {
         clearTimeout(process.idle);
-        pages = await this.unsent(process, source, page);
+        pages = await this.unsent(process, source, at);
         if (!this.answering(paper, id)) return;
-        text = questionText(message.question, page, pages, source.label);
       } else {
-        const [title, read] = await Promise.all([source.title(), readPaper(source, page, this.budget)]);
+        const [title, read] = await Promise.all([source.title(), readPaper(source, at, this.budget)]);
         if (!this.answering(paper, id)) return;
         pages = read.pages;
         const empty = pages.filter((p) => p.text.trim().length < SCANNED).length;
         this.update(paper, { gap: empty > pages.length / 2 ? "no-text" : read.complete ? null : "part" });
-        process = { settings: wanted, sent: new Set(), used: 0 };
-        text = `${openingText({ ...source, title }, read, earlier)}\n\n${questionText(message.question, page, [], source.label)}`;
+        process = { settings: wanted, sent: new Set(), pictured: new Set(), used: 0 };
+        opening = `${openingText({ ...source, title }, read, earlier)}\n\n`;
         // Chats of the page before a reload, which nothing listens to any more.
         await (this.cleared ??= this.platform.closeAll()).catch((e) => {
           this.cleared = null;
@@ -150,12 +156,17 @@ export class Asker {
         await this.start(paper, process, settings);
         if (!this.answering(paper, id)) return;
       }
+      const pictures = await this.pictures(process, source, at, about);
+      if (!this.answering(paper, id)) return;
+      const asked = { at: page, about, pages: opening ? [] : pages, pictured: pictures.pages };
+      const text = opening + questionText(message.question, asked, source.label);
       // It may have ended by itself in the meantime.
       if (this.processes.get(paper) !== process) throw new Error("Claude Code ended unexpectedly");
       process.used = Date.now();
       this.update(paper, { busy: "waiting" });
-      await this.platform.send(paper, text);
+      await this.platform.send(paper, [...pictures.content, { type: "text", text }]);
       pages.forEach((p) => process.sent.add(p.index));
+      pictures.pages.forEach((p) => process.pictured.add(p));
     } catch (e) {
       if (!this.answering(paper, id)) return;
       this.end(paper);
@@ -167,6 +178,23 @@ export class Asker {
   private async unsent(process: Process, source: Paper, page: number): Promise<PageOfText[]> {
     const missing = [page - 1, page, page + 1].filter((i) => i >= 0 && i < source.pageCount && !process.sent.has(i));
     return Promise.all(missing.map(async (index) => ({ index, text: await source.pageText(index) })));
+  }
+
+  /** A picture of the page the question is about, unless this process has it, and one of the figure. */
+  private async pictures(process: Process, source: Paper, page: number, about: Passage | null): Promise<{ pages: number[]; content: AskContent[] }> {
+    const content: AskContent[] = [];
+    const pages: number[] = [];
+    // The text does without them if they can't be drawn; a figure can't.
+    if (!process.pictured.has(page)) {
+      try {
+        content.push({ type: "image", png: await source.picture(page) });
+        pages.push(page);
+      } catch (e) {
+        console.error("Could not draw the page for Claude", e);
+      }
+    }
+    if (about?.kind === "figure") content.push({ type: "image", png: await source.picture(about.page, about.rect) });
+    return { pages, content };
   }
 
   private async start(paper: string, process: Process, settings: AskSettings) {
