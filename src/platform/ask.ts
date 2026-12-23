@@ -24,13 +24,26 @@ export interface AskOptions {
   instructions: string;
 }
 
-/** A part of a message: text, or a PNG in base64. */
-export type AskContent = { type: "text"; text: string } | { type: "image"; png: string };
+/** A picture in base64. */
+export interface Picture {
+  data: string;
+  jpeg: boolean;
+}
+
+/** A part of a message. */
+export type AskContent = { type: "text"; text: string } | ({ type: "image" } & Picture);
 
 export interface AskProcesses {
-  /** `vault`: Claude may read the chosen vault, and ask to change its notes. */
-  start(chat: string, options: AskOptions, vault: boolean, onEvent: (event: AskProcessEvent) => void): Promise<void>;
+  /**
+   * `vault`: Claude may read the chosen vault, and ask to change its notes.
+   * `book`: the long document whose saved pages it may read.
+   */
+  start(chat: string, options: AskOptions, may: { vault: boolean; book: string | null }, onEvent: (event: AskProcessEvent) => void): Promise<void>;
   send(chat: string, content: AskContent[]): Promise<void>;
+  /** The folder of a long document's pages, if they were saved; `name`: its SHA-256 and how it was read. */
+  book(name: string): Promise<string | null>;
+  /** Saves them (page 1 first) as page-0001.txt and so on. */
+  saveBook(name: string, pages: string[]): Promise<string>;
   /** The vault's own rules for Claude (its CLAUDE.md); null without a vault. */
   vaultRules(): Promise<string | null>;
   /** The reader's answer to a change; `before` is the note they were shown. */
@@ -46,13 +59,15 @@ export async function askStatus(): Promise<AskStatus> {
 }
 
 const desktop: AskProcesses = {
-  async start(chat, options, vault, onEvent) {
+  async start(chat, options, may, onEvent) {
     const { Channel } = await import("@tauri-apps/api/core");
     const events = new Channel<AskProcessEvent>();
     events.onmessage = onEvent;
-    await invoke("assistant_start", { chat, options, vault, events });
+    await invoke("assistant_start", { chat, options, ...may, events });
   },
   send: (chat, content) => invoke("assistant_send", { chat, content }),
+  book: (name) => invoke("assistant_book", { name }),
+  saveBook: (name, pages) => invoke("assistant_save_book", { name, pages }),
   vaultRules: () => invoke("assistant_vault_rules"),
   permit: (chat, request, allow, before) => invoke("assistant_permit", { chat, request, allow, before }),
   interrupt: (chat) => invoke("assistant_interrupt", { chat }),
@@ -65,7 +80,7 @@ function standIn(): AskProcesses {
   const chats = new Map<string, { onEvent: (e: AskProcessEvent) => void; timer?: ReturnType<typeof setInterval>; permitted?: () => void }>();
   const say = (chat: string, message: unknown) => chats.get(chat)?.onEvent({ type: "line", line: JSON.stringify(message) });
   return {
-    async start(chat, _options, _vault, onEvent) {
+    async start(chat, _options, _may, onEvent) {
       chats.set(chat, { onEvent });
     },
     async send(chat, content) {
@@ -90,6 +105,8 @@ function standIn(): AskProcesses {
         }
       }, 40);
     },
+    book: async () => null,
+    saveBook: async (name) => `stand-in/${name}`,
     vaultRules: async () => null,
     async permit(chat) {
       chats.get(chat)?.permitted?.();

@@ -1,4 +1,5 @@
 mod annotations;
+mod ask_book;
 mod ask_vault;
 mod assistant;
 mod db;
@@ -648,6 +649,22 @@ async fn assistant_status(app: AppHandle) -> Result<assistant::Status> {
     blocking(app, |_, _| Ok(assistant::status())).await
 }
 
+/// Ask's own folder, with the working folders of Claude Code.
+fn ask_dir(app: &AppHandle) -> PathBuf {
+    app.state::<DataDir>().0.join("ask")
+}
+
+/// The folder of a long document's pages, if Claude has them already.
+#[tauri::command]
+async fn assistant_book(app: AppHandle, name: String) -> Result<Option<PathBuf>> {
+    blocking(app, move |app, _| ask_book::find(&ask_dir(app), &name)).await
+}
+
+#[tauri::command]
+async fn assistant_save_book(app: AppHandle, name: String, pages: Vec<String>) -> Result<PathBuf> {
+    blocking(app, move |app, _| ask_book::save(&ask_dir(app), &name, &pages)).await
+}
+
 /// The vault the user chose, as Claude may use it. (Never one the page names.)
 fn ask_vault(db: &Db) -> Result<Option<ask_vault::VaultAccess>> {
     db.get_state("vault")?.filter(|v| !v.is_empty()).map(|v| ask_vault::VaultAccess::open(Path::new(&v))).transpose()
@@ -666,11 +683,15 @@ async fn assistant_permit(app: AppHandle, chat: String, request: String, allow: 
 }
 
 #[tauri::command]
-async fn assistant_start(app: AppHandle, chat: String, options: assistant::Options, vault: bool, events: Channel<assistant::Event>) -> Result<()> {
+async fn assistant_start(app: AppHandle, chat: String, options: assistant::Options, vault: bool, book: Option<String>, events: Channel<assistant::Event>) -> Result<()> {
     blocking(app, move |app, db| {
-        let folder = app.state::<DataDir>().0.join("ask");
+        let dir = ask_dir(app);
+        let folder = match &book {
+            Some(name) => ask_book::find(&dir, name)?.ok_or_else(|| Error::Message("the document's pages are gone; ask again".into()))?,
+            None => dir.join("empty"),
+        };
         let vault = if vault { ask_vault(db)? } else { None };
-        app.state::<assistant::Chats>().start(chat, &options, vault, &folder, move |e| drop(events.send(e)))
+        app.state::<assistant::Chats>().start(chat, &options, vault, &folder, book.is_some(), move |e| drop(events.send(e)))
     })
     .await
 }
@@ -821,6 +842,8 @@ pub fn run() {
             assistant_status,
             assistant_start,
             assistant_vault_rules,
+            assistant_book,
+            assistant_save_book,
             assistant_permit,
             assistant_send,
             assistant_interrupt,

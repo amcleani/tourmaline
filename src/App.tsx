@@ -106,7 +106,7 @@ import { PanelResizer } from "./ui/PanelResizer";
 import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
 import { usePanelWidths } from "./app/panels";
 import { useAsk, useAsker } from "./ask/useAsk";
-import type { Paper } from "./ask/context";
+import type { OutlineEntry, Paper } from "./ask/context";
 import { readyQuestion, stepPassage, textPassage, type Passage, type ReadyQuestion } from "./ask/passage";
 import { pagePicture } from "./ask/picture";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
@@ -190,6 +190,10 @@ let tabCounter = 0;
 const newTabKey = () => `tab${++tabCounter}`;
 
 const CONTEXT_MENU_LABELS: Record<ContextMenuKind, string> = { selection: "Selected text", annotation: "Annotation", page: "Page", tab: "Tab" };
+
+/** An outline as a list, each entry with its depth. */
+const flatOutline = (nodes: readonly OutlineNode[], depth = 0): OutlineEntry[] =>
+  nodes.flatMap((n) => [{ title: n.title, depth, page: n.target?.page ?? null }, ...flatOutline(n.children, depth + 1)]);
 
 /** The command context's fields about the tab that tab commands act on. */
 function tabContext(tabs: readonly Tab[], key: string | null): Pick<CommandContext, "tabsLeft" | "tabsRight" | "tabHasPath"> {
@@ -942,12 +946,13 @@ export function App() {
     const { name, labels, citekey } = activeTab;
     const entry = citekey ? bibliography?.get(citekey) : undefined;
     const paper: Paper = {
-      version: `${activeFile} ${detectColumns}`,
+      version: `${activeFile}-${detectColumns ? "columns" : "plain"}`,
       title: async () => entry?.fields.title ?? (await whileOpen(pdf, pdfTitle(pdf))) ?? name,
       authors: (entry && authorString(entry)) ?? null,
       pageCount: pdf.numPages,
       pageText: async (page) => (await whileOpen(pdf, getPageLines(pdf, page, detectColumns))).lines.map((l) => l.text).join("\n"),
       picture: (page, rect) => pagePicture(pdf, page, rect),
+      outline: async () => flatOutline(await whileOpen(pdf, loadOutline(pdf))),
       label: (page) => labels?.[page] ?? null,
     };
     setAskAbout(null);

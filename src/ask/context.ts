@@ -1,4 +1,5 @@
 import type { PdfRect } from "../pdf/search";
+import type { Picture } from "../platform/ask";
 import type { Passage } from "./passage";
 
 // What Claude is told: its task, the paper, and with each question the page
@@ -6,17 +7,28 @@ import type { Passage } from "./passage";
 
 /** The paper as Ask reads it. Pages are 0-based here and 1-based in what is sent. */
 export interface Paper {
-  /** What `pageText` reads: this version of the file, read this way. Another one's pages needn't be the same. */
+  /**
+   * What `pageText` reads: this version of the file (its SHA-256), read this way
+   * ("-columns"). Another one's pages needn't be the same.
+   */
   version: string;
   title: () => Promise<string>;
   authors: string | null;
   pageCount: number;
   /** The page's text in reading order. */
   pageText: (index: number) => Promise<string>;
-  /** A page, or a part of it, as a PNG in base64. */
-  picture: (index: number, rect?: PdfRect) => Promise<string>;
+  picture: (index: number, rect?: PdfRect) => Promise<Picture>;
+  /** Its table of contents, if it has one. */
+  outline: () => Promise<OutlineEntry[]>;
   /** The page number printed in the paper, when it isn't its place in the file. */
   label: (index: number) => string | null;
+}
+
+export interface OutlineEntry {
+  title: string;
+  /** 0 for a chapter, 1 for a section in it... */
+  depth: number;
+  page: number | null;
 }
 
 export interface PageOfText {
@@ -33,6 +45,9 @@ export interface Turn {
 
 /** About 150,000 tokens: nine papers in ten of a library, whole. */
 export const PAPER_BUDGET = 540_000;
+/** What a longer document starts with: the pages around the reader. The rest Claude looks up. */
+export const BOOK_BUDGET = 60_000;
+const OUTLINE_BUDGET = 15_000;
 /** Pages read at once. */
 const BATCH = 8;
 
@@ -80,17 +95,19 @@ function page(p: PageOfText, label: (index: number) => string | null): string {
 
 /**
  * The paper's pages, from the one being read outwards until `budget`
- * characters are used, in page order.
+ * characters are used, in page order. Null if `wanted` says no in the meantime.
  */
 export async function readPaper(
   paper: Pick<Paper, "pageCount" | "pageText">,
   around: number,
   budget = PAPER_BUDGET,
-): Promise<{ pages: PageOfText[]; complete: boolean }> {
+  wanted: () => boolean = () => true,
+): Promise<{ pages: PageOfText[]; complete: boolean } | null> {
   const order = Array.from({ length: paper.pageCount }, (_, i) => i).sort((a, b) => Math.abs(a - around) - Math.abs(b - around));
   const pages: PageOfText[] = [];
   let used = 0;
   for (let i = 0; i < order.length && used < budget; i += BATCH) {
+    if (!wanted()) return null;
     const batch = await Promise.all(order.slice(i, i + BATCH).map(async (index) => ({ index, text: await paper.pageText(index) })));
     for (const p of batch) {
       if (used + p.text.length > budget && pages.length > 0) {
@@ -104,13 +121,70 @@ export async function readPaper(
   return { pages: pages.sort((a, b) => a.index - b.index), complete: pages.length === paper.pageCount };
 }
 
-/** The paper and the chat so far (when it goes on in a new process), before the first question. */
-export function openingText(paper: Pick<Paper, "authors" | "pageCount" | "label"> & { title: string }, read: { pages: PageOfText[]; complete: boolean }, earlier: readonly Turn[]): string {
-  const about = [`Title: ${plain(paper.title)}`, paper.authors ? `Authors: ${plain(paper.authors)}` : "", `Pages: ${paper.pageCount}`];
-  if (!read.complete) {
-    about.push("This document is too long to send whole: only the pages around the one being read follow. Say so if the answer may be elsewhere.");
+/** The files a long document is saved in for Claude, page 1 first (see `Extent`); null if no longer wanted. */
+export async function bookPages(paper: Pick<Paper, "pageCount" | "pageText" | "label">, wanted: () => boolean): Promise<string[] | null> {
+  const out: string[] = [];
+  for (let i = 0; i < paper.pageCount; i += BATCH) {
+    if (!wanted()) return null;
+    const batch = Array.from({ length: Math.min(BATCH, paper.pageCount - i) }, (_, k) => i + k);
+    const texts = await Promise.all(batch.map((index) => paper.pageText(index)));
+    texts.forEach((text, k) => {
+      const printed = paper.label(batch[k]);
+      out.push(`Page ${batch[k] + 1}${printed && printed !== String(batch[k] + 1) ? ` (printed ${printed})` : ""}\n\n${text}\n`);
+    });
   }
-  const parts = [`<paper>\n${about.filter(Boolean).join("\n")}\n${read.pages.map((p) => page(p, paper.label)).join("\n")}\n</paper>`];
+  return out;
+}
+
+/** How much of the document Claude has or can get at. */
+export type Extent =
+  /** Every page's text is in the message. */
+  | { kind: "whole" }
+  /** The pages around the reader are; all of them are files in `folder`. */
+  | { kind: "book"; folder: string; outline: readonly OutlineEntry[] }
+  /** Only the pages around the reader. */
+  | { kind: "part" }
+  /** No text: pictures of every page, or of those around the one asked about. */
+  | { kind: "scan"; all: boolean };
+
+function extentText(extent: Extent, pageCount: number): string {
+  switch (extent.kind) {
+    case "whole":
+      return "";
+    case "part":
+      return "This document is too long to send whole: only the pages around the one being read follow. Say so if the answer may be elsewhere.";
+    case "scan":
+      return `This PDF is a scan without text. You see its pages as pictures: ${extent.all ? "all of them come with the first question" : "the ones around the page a question is about. Say so if the answer may be on another"}.`;
+    case "book": {
+      const last = `page-${String(pageCount).padStart(4, "0")}.txt`;
+      let outline = "";
+      for (const e of extent.outline) {
+        const line = `${"  ".repeat(Math.min(e.depth, 6))}${plain(e.title)}${e.page === null ? "" : ` (page ${e.page + 1})`}\n`;
+        if (outline.length + line.length > OUTLINE_BUDGET) {
+          outline += "(and more)\n";
+          break;
+        }
+        outline += line;
+      }
+      return `This document is long. The pages around the one being read follow; the whole text is in the folder ${extent.folder.replace(/\\/g, "/")}, a file for each page (page-0001.txt to ${last}). When a question needs other pages, search there (Grep, Glob) and read what you need (Read) before you answer, and don't announce it.${outline ? `\nContents:\n${outline.trimEnd()}` : ""}`;
+    }
+  }
+}
+
+/** The paper and the chat so far (when it goes on in a new process), before the first question. */
+export function openingText(
+  paper: Pick<Paper, "authors" | "pageCount" | "label"> & { title: string },
+  pages: readonly PageOfText[],
+  extent: Extent,
+  earlier: readonly Turn[],
+): string {
+  const about = [
+    `Title: ${plain(paper.title)}`,
+    paper.authors ? `Authors: ${plain(paper.authors)}` : "",
+    `Pages: ${paper.pageCount}`,
+    extentText(extent, paper.pageCount),
+  ];
+  const parts = [`<paper>\n${about.filter(Boolean).join("\n")}\n${pages.map((p) => page(p, paper.label)).join("\n")}\n</paper>`];
   if (earlier.length > 0) {
     const about = (p: Passage | null) => (p ? `(about ${p.kind === "figure" ? "a figure" : `"${plain(p.text)}"`} on page ${p.page + 1}) ` : "");
     const turns = earlier.map((t) => `Reader: ${about(t.about)}${plain(t.question)}\nYou: ${plain(t.answer)}`);
@@ -132,7 +206,8 @@ export interface Asked {
 
 export function questionText(question: string, { at, about, pages, pictured }: Asked, label: Paper["label"]): string {
   const reading = [`Page ${at + 1} is on the reader's screen.`];
-  if (pictured.length > 0) reading.push(`A picture of page ${pictured.map((p) => p + 1).join(" and one of page ")} comes with this.`);
+  if (pictured.length === 1) reading.push(`A picture of page ${pictured[0] + 1} comes with this.`);
+  else if (pictured.length > 1) reading.push(`Pictures of pages ${pictured.map((p) => p + 1).join(", ")} come with this, in that order.`);
   if (about?.kind === "figure") reading.push("The last picture is the figure the question is about.");
   const parts = [`<reading>${[reading.join(" "), ...pages.map((p) => page(p, label))].join("\n")}</reading>`];
   if (about?.kind === "figure") parts.push(`This question is about a figure on page ${about.page + 1}.`);

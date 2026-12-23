@@ -116,7 +116,7 @@ function Problem({ status }: { status: AskStatus }) {
   }
 }
 
-const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", searching: "Looking in your notes…", asking: "Waiting for you to allow a change to a note.", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
+const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", searching: "Looking it up…", asking: "Waiting for you to allow a change to a note.", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
 function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
   useSyncExternalStore(asker.subscribe, asker.getVersion);
@@ -197,8 +197,8 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
       {chat.gap && (
         <p className="ask-gap small">
           {chat.gap === "part"
-            ? "This document is too long to send whole: Claude has the pages around the one you were on."
-            : "This PDF has no text, so it is probably a scan: Claude sees only the pages you ask about."}
+            ? "This document is too long to send whole, and its pages couldn’t be saved for Claude to search: it has only the ones around the page you were on."
+            : "This PDF is a scan: Claude sees only the pages around the one you ask about."}
         </p>
       )}
       {chat.noVault && <p className="ask-gap small">Claude can’t use your notes. {chat.noVault}</p>}

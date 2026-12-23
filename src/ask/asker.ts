@@ -1,5 +1,5 @@
-import type { AskContent, AskProcessEvent, AskProcesses } from "../platform/ask";
-import { INSTRUCTIONS, vaultInstructions, openingText, PAPER_BUDGET, questionText, readPaper, type Paper, type PageOfText, type Turn } from "./context";
+import type { AskContent, AskProcessEvent, AskProcesses, Picture } from "../platform/ask";
+import { BOOK_BUDGET, bookPages, INSTRUCTIONS, openingText, PAPER_BUDGET, questionText, readPaper, vaultInstructions, type Extent, type Paper, type PageOfText, type Turn } from "./context";
 import type { Passage } from "./passage";
 import { readLine, type Limit } from "./protocol";
 import type { AskSettings } from "./settings";
@@ -41,7 +41,7 @@ export interface Chat {
   /** What is going on for the last message. */
   busy: "reading" | "waiting" | "searching" | "asking" | "writing" | "retrying" | null;
   /** Something the reader should know about what Claude has of the paper. */
-  gap: "part" | "no-text" | null;
+  gap: "part" | "scan" | null;
   /** Why Claude can't use the vault, if it can't. */
   noVault: string | null;
 }
@@ -57,8 +57,13 @@ const STOP_MS = 4_000;
 const DRAW_MS = 80;
 /** The most Rust allows (assistant.rs): more than MAX_PROCESSES only while all are answering. */
 const LIMIT = 4;
-/** Less text than this on most pages: a scan. */
+/** Less text than this on a page: a scan's. */
 const SCANNED = 40;
+/** A scan up to this long is shown to Claude whole; of a longer one, this many pages before and after the one asked about. */
+const WHOLE_SCAN = 30;
+const AROUND = 2;
+/** The most one question's pictures may take (base64). */
+const MAX_PICTURES = 16_000_000;
 
 interface Process {
   /** The model, the effort and the version of the paper it was started with. */
@@ -68,6 +73,7 @@ interface Process {
   /** Pages whose text, and whose picture, it has been sent. */
   sent: Set<number>;
   pictured: Set<number>;
+  extent: Extent;
   used: number;
   idle?: ReturnType<typeof setTimeout>;
   stopping?: ReturnType<typeof setTimeout>;
@@ -159,23 +165,24 @@ export class Asker {
         pages = await this.unsent(process, source, at);
         if (!this.answering(paper, id)) return;
       } else {
-        const [title, read] = await Promise.all([source.title(), readPaper(source, at, this.budget)]);
-        if (!this.answering(paper, id)) return;
+        const read = await this.read(source, at, () => this.answering(paper, id));
+        const title = await source.title();
+        if (!read || !this.answering(paper, id)) return;
+        const { extent } = read;
         pages = read.pages;
-        const empty = pages.filter((p) => p.text.trim().length < SCANNED).length;
-        this.update(paper, { gap: empty > pages.length / 2 ? "no-text" : read.complete ? null : "part" });
-        process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), used: 0 };
-        opening = `${openingText({ ...source, title }, read, earlier)}\n\n`;
+        this.update(paper, { gap: extent.kind === "part" ? "part" : extent.kind === "scan" && !extent.all ? "scan" : null });
+        process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), extent, used: 0 };
+        opening = `${openingText({ ...source, title }, pages, extent, earlier)}\n\n`;
         // Chats of the page before a reload, which nothing listens to any more.
         await (this.cleared ??= this.platform.closeAll()).catch((e) => {
           this.cleared = null;
           throw e;
         });
         if (!this.answering(paper, id)) return;
-        await this.start(paper, process, settings);
+        await this.start(paper, process, settings, source.version);
         if (!this.answering(paper, id)) return;
       }
-      const pictures = await this.pictures(process, source, at, about);
+      const pictures = await this.pictures(process, source, at, about, () => this.answering(paper, id));
       if (!this.answering(paper, id)) return;
       const asked = { at: page, about, pages: opening ? [] : pages, pictured: pictures.pages };
       const text = opening + questionText(message.question, asked, source.label);
@@ -193,30 +200,74 @@ export class Asker {
     }
   }
 
+  /** What a new process is given of the paper; null if no longer wanted. */
+  private async read(source: Paper, at: number, wanted: () => boolean): Promise<{ pages: PageOfText[]; extent: Extent } | null> {
+    const read = await readPaper(source, at, this.budget, wanted);
+    if (!read) return null;
+    const empty = read.pages.filter((p) => p.text.trim().length < SCANNED).length;
+    if (empty > read.pages.length / 2) return { pages: read.pages, extent: { kind: "scan", all: source.pageCount <= WHOLE_SCAN } };
+    if (read.complete) return { pages: read.pages, extent: { kind: "whole" } };
+    try {
+      let folder = await this.platform.book(source.version);
+      if (folder === null) {
+        const files = await bookPages(source, wanted);
+        if (!files) return null;
+        folder = await this.platform.saveBook(source.version, files);
+      }
+      const near = await readPaper(source, at, Math.min(BOOK_BUDGET, this.budget), wanted);
+      const outline = await source.outline().catch(() => []);
+      return near && { pages: near.pages, extent: { kind: "book", folder, outline } };
+    } catch (e) {
+      if (!wanted()) return null;
+      console.error("Could not save the document's pages for Claude", e);
+      return { pages: read.pages, extent: { kind: "part" } };
+    }
+  }
+
   /** The page being read and its neighbours, if this process hasn't had them (a long document). */
   private async unsent(process: Process, source: Paper, page: number): Promise<PageOfText[]> {
     const missing = [page - 1, page, page + 1].filter((i) => i >= 0 && i < source.pageCount && !process.sent.has(i));
     return Promise.all(missing.map(async (index) => ({ index, text: await source.pageText(index) })));
   }
 
-  /** A picture of the page the question is about, unless this process has it, and one of the figure. */
-  private async pictures(process: Process, source: Paper, page: number, about: Passage | null): Promise<{ pages: number[]; content: AskContent[] }> {
-    const content: AskContent[] = [];
-    const pages: number[] = [];
-    // The text does without them if they can't be drawn; a figure can't.
-    if (!process.pictured.has(page)) {
+  /**
+   * Pictures of the page the question is about (of a scan, of its neighbours
+   * or of every page too), unless this process has them, and one of the figure.
+   */
+  private async pictures(
+    process: Process,
+    source: Paper,
+    page: number,
+    about: Passage | null,
+    wanted: () => boolean,
+  ): Promise<{ pages: number[]; content: AskContent[] }> {
+    const { extent } = process;
+    const scanned = extent.kind === "scan" || (await source.pageText(page)).trim().length < SCANNED;
+    const reach = extent.kind === "scan" && extent.all ? source.pageCount : scanned ? AROUND : 0;
+    // The nearest first, in case there is no room for all.
+    const pages = Array.from({ length: source.pageCount }, (_, i) => i)
+      .filter((i) => Math.abs(i - page) <= reach && !process.pictured.has(i))
+      .sort((a, b) => Math.abs(a - page) - Math.abs(b - page));
+    const drawn = new Map<number, Picture>();
+    let size = 0;
+    for (const index of pages) {
+      if (!wanted() || size > MAX_PICTURES) break;
       try {
-        content.push({ type: "image", png: await source.picture(page) });
-        pages.push(page);
+        const picture = await source.picture(index);
+        size += picture.data.length;
+        drawn.set(index, picture);
       } catch (e) {
-        console.error("Could not draw the page for Claude", e);
+        // The text does without them; a figure can't.
+        console.error("Could not draw a page for Claude", e);
       }
     }
-    if (about?.kind === "figure") content.push({ type: "image", png: await source.picture(about.page, about.rect) });
-    return { pages, content };
+    const order = [...drawn.keys()].sort((a, b) => a - b);
+    const content: AskContent[] = order.map((index) => ({ type: "image", ...drawn.get(index)! }));
+    if (about?.kind === "figure" && wanted()) content.push({ type: "image", ...(await source.picture(about.page, about.rect)) });
+    return { pages: order, content };
   }
 
-  private async start(paper: string, process: Process, settings: AskSettings) {
+  private async start(paper: string, process: Process, settings: AskSettings, version: string) {
     this.trim(MAX_PROCESSES - 1);
     if (this.processes.size >= LIMIT) throw new Error("Claude is still answering about other papers. Wait for one of them, or stop it, then ask again.");
     this.processes.set(paper, process);
@@ -233,9 +284,10 @@ export class Asker {
     }
     if (this.processes.get(paper) !== process) return;
     this.update(paper, { noVault });
+    const book = process.extent.kind === "book" ? version : null;
     const options = { model: settings.model, effort: settings.effort, instructions };
     await this.inTurn(paper, () =>
-      this.platform.start(paper, options, process.vault !== null, (event) => {
+      this.platform.start(paper, options, { vault: process.vault !== null, book }, (event) => {
         // (Not from one that has been replaced.)
         if (this.processes.get(paper) === process) this.receive(paper, process, event);
       }),
@@ -401,9 +453,12 @@ export class Asker {
   }
 }
 
-/** A file as the answer's list names it: a note as a wikilink's target, anything else by its file name. */
+/** A file as the answer's list names it: a note as a wikilink, a page by its number, anything else by its file name. */
 function noteName(path: string, vault: string | null): string {
   const plain = path.replace(/\\/g, "/");
+  // A long document's page (bookPages).
+  const page = /\/ask\/[0-9a-f]{64}-\w+\/page-(\d+)\.txt$/.exec(plain);
+  if (page) return `p. ${Number(page[1])}`;
   const root = vault?.replace(/\\/g, "/").replace(/\/$/, "");
   const inside = root && plain.toLowerCase().startsWith(`${root.toLowerCase()}/`);
   const name = plain.split("/").pop() ?? plain;

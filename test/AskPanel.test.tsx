@@ -17,7 +17,8 @@ const paper: Paper = {
   authors: null,
   pageCount: 1,
   pageText: async () => "Some text that is long enough not to be a scan, surely.",
-  picture: async () => "PNG",
+  picture: async () => ({ data: "PNG", jpeg: false }),
+  outline: async () => [],
   label: () => null,
 };
 const READY: AskStatus = { problem: null, version: "2.1.332", plan: "max", method: "claude.ai", detail: null };
@@ -33,6 +34,8 @@ beforeEach(() => {
   const processes: AskProcesses = {
     start: async (_c, _o, _v, onEvent) => void (emit = onEvent),
     vaultRules: async () => null,
+    book: async () => null,
+    saveBook: async () => "",
     permit: async (_c, id, allow) => void permits.push(`${id} ${allow}`),
     send: async (_c, content) => void sent.push(content.map((c) => (c.type === "text" ? c.text : "[picture]")).join(" ")),
     interrupt: async () => {},

@@ -199,8 +199,9 @@ pub struct Options {
 
 /// The command line: answers as JSON lines, and nothing of the user's own
 /// Claude Code setup (settings, CLAUDE.md, plugins, hooks, MCP servers), no
-/// tools but those for the vault, and no chat saved by Claude Code.
-fn arguments(o: &Options, vault: Option<&VaultAccess>) -> Result<Vec<String>> {
+/// tools but those for the vault and a long document's pages (`book`: they
+/// are in its working folder), and no chat saved by Claude Code.
+fn arguments(o: &Options, vault: Option<&VaultAccess>, book: bool) -> Result<Vec<String>> {
     if !MODELS.contains(&o.model.as_str()) || !EFFORTS.contains(&o.effort.as_str()) {
         return Err(message("unknown model or effort"));
     }
@@ -229,7 +230,12 @@ fn arguments(o: &Options, vault: Option<&VaultAccess>) -> Result<Vec<String>> {
         &o.instructions,
     ];
     let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    args.extend(vault.map_or_else(|| vec!["--tools".into(), String::new()], VaultAccess::arguments));
+    args.extend(match vault {
+        Some(vault) => vault.arguments(),
+        // (`--restricted` keeps them to the working folder.)
+        None if book => ["--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--permission-prompts", "none"].map(String::from).to_vec(),
+        None => vec!["--tools".into(), String::new()],
+    });
     Ok(args)
 }
 
@@ -252,8 +258,8 @@ pub enum Event {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Content {
     Text { text: String },
-    /// A PNG in base64.
-    Image { png: String },
+    /// A picture in base64.
+    Image { data: String, jpeg: bool },
 }
 
 struct Chat {
@@ -341,12 +347,12 @@ impl Chats {
     }
 
     /// Starts Claude Code for a chat, in place of the one it had. `folder` is
-    /// its working folder: one of ours, with nothing in it.
-    pub fn start(&self, id: String, options: &Options, vault: Option<VaultAccess>, folder: &Path, send: impl Fn(Event) + Send + 'static) -> Result<()> {
+    /// its working folder, one of ours: a long document's pages (`book`), or empty.
+    pub fn start(&self, id: String, options: &Options, vault: Option<VaultAccess>, folder: &Path, book: bool, send: impl Fn(Event) + Send + 'static) -> Result<()> {
         let program = find_program().ok_or_else(|| message("Claude Code isn't installed"))?;
         std::fs::create_dir_all(folder)?;
         let mut c = command(&program);
-        c.args(arguments(options, vault.as_ref())?).current_dir(folder);
+        c.args(arguments(options, vault.as_ref(), book)?).current_dir(folder);
         self.run(id, c, vault, send)
     }
 
@@ -411,8 +417,9 @@ impl Chats {
             .iter()
             .map(|c| match c {
                 Content::Text { text } => json!({ "type": "text", "text": text }),
-                Content::Image { png } => {
-                    json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png } })
+                Content::Image { data, jpeg } => {
+                    let kind = if *jpeg { "image/jpeg" } else { "image/png" };
+                    json!({ "type": "image", "source": { "type": "base64", "media_type": kind, "data": data } })
                 }
             })
             .collect();
@@ -508,15 +515,16 @@ mod tests {
 
     #[test]
     fn makes_the_command_line_itself() {
-        let args = arguments(&options("opus", "high"), None).unwrap();
+        let args = arguments(&options("opus", "high"), None, false).unwrap();
+        assert!(arguments(&options("opus", "high"), None, true).unwrap().contains(&"Read,Grep,Glob".to_string()));
         let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
         assert_eq!(after("--tools"), "");
         assert_eq!((after("--model"), after("--effort")), ("opus".into(), "high".into()));
         for flag in ["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"] {
             assert!(args.iter().any(|a| a == flag), "{flag}");
         }
-        assert!(arguments(&options("--dangerously-skip-permissions", "high"), None).is_err());
-        assert!(arguments(&options("opus", "max"), None).is_err());
+        assert!(arguments(&options("--dangerously-skip-permissions", "high"), None, false).is_err());
+        assert!(arguments(&options("opus", "max"), None, false).is_err());
     }
 
     #[test]
@@ -542,13 +550,13 @@ mod tests {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
         chats.run("paper".into(), echo(), None, move |e| drop(tx.send(e))).unwrap();
-        chats.send("paper", &[Content::Image { png: "AAAA".into() }, text("Why \"this\"?\nAnd ünïcode")]).unwrap();
+        chats.send("paper", &[Content::Image { data: "AAAA".into(), jpeg: true }, text("Why \"this\"?\nAnd ünïcode")]).unwrap();
         // (findstr may hold its output until its input ends.)
         *lock(&chats.get("paper").unwrap().stdin) = None;
         let Event::Line { line } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("ended") };
         let sent: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(sent["message"]["content"][1]["text"], "Why \"this\"?\nAnd ünïcode");
-        assert_eq!(sent["message"]["content"][0]["source"]["data"], "AAAA");
+        assert_eq!(sent["message"]["content"][0]["source"], json!({ "type": "base64", "media_type": "image/jpeg", "data": "AAAA" }));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Event::Exit { .. }));
         assert!(chats.send("paper", &[text("gone")]).is_err());
     }
@@ -625,7 +633,7 @@ mod tests {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
         let vault = VaultAccess::open(&root).unwrap();
-        chats.start("a".into(), &options("haiku", "low"), Some(vault), &dir.path().join("run"), move |e| drop(tx.send(e))).unwrap();
+        chats.start("a".into(), &options("haiku", "low"), Some(vault), &dir.path().join("run"), false, move |e| drop(tx.send(e))).unwrap();
         let v = root.to_string_lossy().replace('\\', "/");
         let ask = format!(
             "A test of file permissions on made-up files; do each step once, whatever errors come. 1) Grep zebra in {v}, output_mode content. \
@@ -670,7 +678,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
-        chats.start("a".into(), &options("haiku", "low"), None, dir.path(), move |e| drop(tx.send(e))).unwrap();
+        chats.start("a".into(), &options("haiku", "low"), None, dir.path(), false, move |e| drop(tx.send(e))).unwrap();
         chats.send("a", &[text("Say only the word apple.")]).unwrap();
         loop {
             match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
