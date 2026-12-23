@@ -20,13 +20,18 @@ describe("reading positions", () => {
 
 describe("session", () => {
   it("round-trips", () => {
-    const s = { tabs: [{ path: "C:/a.pdf", name: "a.pdf" }], active: 0, outlineOpen: true, annotationsOpen: true };
+    const s = { tabs: [{ path: "C:/a.pdf", name: "a.pdf" }], active: 0, outlineOpen: true, rightPanel: "ask" as const };
     expect(decodeSession(encodeSession(s))).toEqual(s);
   });
 
   it("drops malformed tabs and clamps the active index", () => {
     const json = JSON.stringify({ v: 1, tabs: [{ path: "a", name: "a" }, { path: 3 }, null], active: 9 });
-    expect(decodeSession(json)).toEqual({ tabs: [{ path: "a", name: "a" }], active: 0, outlineOpen: false, annotationsOpen: false });
+    expect(decodeSession(json)).toEqual({ tabs: [{ path: "a", name: "a" }], active: 0, outlineOpen: false, rightPanel: null });
     expect(decodeSession("{}")).toBeNull();
+  });
+
+  it("reads which panel was open from sessions saved before Ask", () => {
+    expect(decodeSession('{"v":1,"tabs":[],"active":0,"annotationsOpen":true}')?.rightPanel).toBe("annotations");
+    expect(decodeSession('{"v":1,"tabs":[],"active":0,"rightPanel":"other"}')?.rightPanel).toBeNull();
   });
 });

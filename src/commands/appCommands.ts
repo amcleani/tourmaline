@@ -68,6 +68,10 @@ export interface AppActions {
   openLinkedNote: () => void;
   redo: () => void;
   toggleAnnotations: () => void;
+  toggleAsk: () => void;
+  stopAnswer: () => void;
+  newChat: () => void;
+  resetPanels: () => void;
   highlight: () => void;
   editNote: () => void;
   deleteAnnotation: () => void;
@@ -353,6 +357,43 @@ export function appCommands(a: AppActions): Command[] {
       menu: { menu: "View", group: 1, order: 3 },
       when: hasDocument,
       run: a.toggleAnnotations,
+    },
+    {
+      id: "view.resetPanels",
+      title: "Reset panel widths",
+      keywords: ["sidebar", "resize", "narrow", "wide", "outline", "annotations", "ask"],
+      menu: { menu: "View", group: 1, order: 6 },
+      when: hasDocument,
+      run: a.resetPanels,
+    },
+
+    // Ask: questions about the open paper
+    {
+      id: "ask.toggle",
+      title: "Show or hide Ask",
+      keywords: ["question", "claude", "ai", "chat", "explain", "sidebar"],
+      shortcut: "Mod+Shift+Q",
+      icon: "ask",
+      toolbar: true,
+      menu: { menu: "Ask", group: 1, order: 1 },
+      when: hasDocument,
+      run: a.toggleAsk,
+    },
+    {
+      id: "ask.stop",
+      title: "Stop answering",
+      keywords: ["ask", "cancel", "interrupt", "claude"],
+      menu: { menu: "Ask", group: 2, order: 1 },
+      when: (ctx) => ctx.hasDocument && ctx.askBusy,
+      run: a.stopAnswer,
+    },
+    {
+      id: "ask.newChat",
+      title: "New chat about this paper",
+      keywords: ["ask", "clear", "forget", "claude", "start again"],
+      menu: { menu: "Ask", group: 2, order: 2 },
+      when: (ctx) => ctx.hasDocument && ctx.hasChat,
+      run: a.newChat,
     },
 
     // Focus mode (View menu)

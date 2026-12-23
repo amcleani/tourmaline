@@ -14,7 +14,7 @@ import { annotationsToWrite } from "./annotations/writeback";
 import { looksLikeSamePaper, textSample } from "./annotations/version";
 import { useUpdates } from "./app/useUpdates";
 import { DEFAULT_APPEARANCE, PAGE_COLOURS, THEMES, applyAppearance, cycle, parseAppearance, percent, stepScale, type Appearance } from "./app/appearance";
-import { DEFAULT_ZOOM, decodePosition, decodeSession, encodePosition, encodeSession } from "./app/session";
+import { DEFAULT_ZOOM, decodePosition, decodeSession, encodePosition, encodeSession, type RightPanel } from "./app/session";
 import { clampZoom, nextZoom, type Anchor } from "./pdf/layout";
 import { loadPdf } from "./pdf/loader";
 import { loadOutline, outlineForGroups, PdfClosedError, whileOpen, type OutlineNode, type Target } from "./pdf/outline";
@@ -64,12 +64,13 @@ import {
 } from "./platform";
 import { useVaultMath } from "./math/useVaultMath";
 import { pdfTitle } from "./pdf/title";
+import { getPageLines } from "./pdf/pageLines";
 import { markStep as markFocusStep, type MarkOptions } from "./focus/markStep";
 import { columnsNotice, DEFAULT_FOCUS_SETTINGS, EYE_HEIGHTS, nextChoice, readFocusSettings, STEP_UNITS, type FocusSettings } from "./focus/settings";
 import { useFocusMode } from "./focus/useFocusMode";
 import { useLinkPreview } from "./nav/useLinkPreview";
 import { useReferences, type Spot } from "./nav/useReferences";
-import { citationVariables } from "./vault/bibliography";
+import { authorString, citationVariables } from "./vault/bibliography";
 import { parseReaderLink, readerLink } from "./vault/links";
 import {
   NoteFormatError,
@@ -100,6 +101,12 @@ import { AnnotationPopover } from "./ui/AnnotationPopover";
 import { AppearanceDialog } from "./ui/AppearanceDialog";
 import { AboutDialog } from "./ui/AboutDialog";
 import { AnnotationsPanel } from "./ui/AnnotationsPanel";
+import { AskPanel } from "./ui/AskPanel";
+import { PanelResizer } from "./ui/PanelResizer";
+import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
+import { usePanelWidths } from "./app/panels";
+import { useAsk } from "./ask/useAsk";
+import type { Paper } from "./ask/context";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
 import { CommandPalette } from "./ui/CommandPalette";
 import { ContextMenu } from "./ui/ContextMenu";
@@ -201,7 +208,8 @@ export function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [rightPanel, setRightPanel] = useState<RightPanel | null>(null);
+  const panels = usePanelWidths();
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusToken, setFindFocusToken] = useState(0);
   const [recent, setRecent] = useState<DocumentInfo[]>([]);
@@ -507,7 +515,7 @@ export function App() {
         }
         if (session) {
           setOutlineOpen(session.outlineOpen);
-          setAnnotationsOpen(session.annotationsOpen);
+          setRightPanel(session.rightPanel);
         }
       })
       .catch((e) => console.error("Could not restore the session", e))
@@ -528,10 +536,10 @@ export function App() {
       tabs: saved.map((t) => ({ path: t.path!, name: t.name })),
       active: Math.max(0, saved.findIndex((t) => t.key === activeKey)),
       outlineOpen,
-      annotationsOpen,
+      rightPanel,
     });
     setState("session", json).catch((e) => console.error("Could not save the session", e));
-  }, [tabs, activeKey, outlineOpen, annotationsOpen, sessionLoaded]);
+  }, [tabs, activeKey, outlineOpen, rightPanel, sessionLoaded]);
 
   /** Tabs closed this session, the last closed last (only those with a file on disk). */
   const closedTabs = useRef<ClosedTab[]>([]);
@@ -541,7 +549,7 @@ export function App() {
   useEffect(() => {
     if (!refocusTab.current) return;
     refocusTab.current = false;
-    document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    document.querySelector<HTMLElement>('.tabbar [role="tab"][aria-selected="true"]')?.focus();
   }, [tabs, activeKey]);
 
   const closeTabs = useCallback(
@@ -896,13 +904,34 @@ export function App() {
     if (a) {
       selectAnnotation(a);
       // Orphans aren't on a page: show them in the sidebar.
-      if (!a.placement || a.placement.status === "orphan") setAnnotationsOpen(true);
+      if (!a.placement || a.placement.status === "orphan") setRightPanel("annotations");
     } else if (target.page) {
       viewerRef.current?.goToPage(target.page - 1);
     } else if (target.blockId) {
       setError(`The highlight ${target.blockId} is no longer in ${activeTab.name}; it may have been deleted.`);
     }
   }, [pendingReveal, activeTab, activePdf, notes.loaded, notes.annotations, selectAnnotation]);
+
+  // ---- Ask: questions about the open paper --------------------------------------
+
+  const assistant = useAsk(activeWork, rightPanel === "ask" && !!activePdf);
+  const askWantsFocus = useRef(false);
+  /** Questions typed and not asked yet, by paper. */
+  const [askDrafts, setAskDrafts] = useState<Record<string, string>>({});
+  const askQuestion = (question: string) => {
+    if (!activePdf || !activeTab || !activeWork || !assistant.settings) return;
+    const pdf = activePdf;
+    const { name, labels, citekey } = activeTab;
+    const entry = citekey ? bibliography?.get(citekey) : undefined;
+    const paper: Paper = {
+      title: async () => entry?.fields.title ?? (await whileOpen(pdf, pdfTitle(pdf))) ?? name,
+      authors: (entry && authorString(entry)) ?? null,
+      pageCount: pdf.numPages,
+      pageText: async (page) => (await whileOpen(pdf, getPageLines(pdf, page, detectColumns))).lines.map((l) => l.text).join("\n"),
+      label: (page) => labels?.[page] ?? null,
+    };
+    void assistant.asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings);
+  };
 
   const pageLabelOf = (tab: Tab | null, a: Annotation) => {
     const page = a.placement && a.placement.status !== "orphan" ? a.placement.page : null;
@@ -1511,6 +1540,8 @@ export function App() {
       canGoBack: !!activeHistory?.back.length,
       canGoForward: !!activeHistory?.forward.length,
       splitOpen: split !== null,
+      askBusy: assistant.chat.busy !== null,
+      hasChat: assistant.chat.messages.length > 0,
       canSaveIntoPdf: isTauri() && !!activeTab?.path && !versionPending,
     };
     registry.notifyContextChanged();
@@ -1545,11 +1576,15 @@ export function App() {
     activePlace,
     activeTab?.citekey,
     activeTab?.path,
+    assistant.chat.busy,
+    assistant.chat.messages.length,
     registry,
   ]);
 
   // Actions read the latest state through a ref, so commands register once.
   const latest = useRef({
+    assistant,
+    rightPanel,
     activeTab,
     status,
     search,
@@ -1587,6 +1622,8 @@ export function App() {
     splitZoom,
   });
   latest.current = {
+    assistant,
+    rightPanel,
     activeTab,
     status,
     search,
@@ -1657,6 +1694,14 @@ export function App() {
       [list[i], list[j]] = [list[j], list[i]];
       tabsRef.current = list;
       setTabs(list);
+    };
+    /** Shows one of the right-hand panels, or hides it if it is showing. */
+    const togglePanel = (panel: RightPanel) => {
+      const showing = latest.current.rightPanel === panel;
+      // Focus in a panel that closes goes back to the document.
+      if (showing && document.activeElement?.closest(".sidebar.right")) viewerRef.current?.focus();
+      askWantsFocus.current = !showing && panel === "ask";
+      setRightPanel(showing ? null : panel);
     };
     const cycleTab = (direction: 1 | -1) => {
       const list = tabsRef.current;
@@ -1773,7 +1818,19 @@ export function App() {
         const id = await latest.current.notes.redo();
         if (id) setSelectedId(id);
       },
-      toggleAnnotations: () => setAnnotationsOpen((open) => !open),
+      toggleAnnotations: () => togglePanel("annotations"),
+      toggleAsk: () => togglePanel("ask"),
+      stopAnswer: () => {
+        const work = latest.current.activeTab?.workId;
+        if (work) latest.current.assistant.asker.stop(work);
+      },
+      newChat: () => {
+        const work = latest.current.activeTab?.workId;
+        if (!work) return;
+        latest.current.assistant.asker.clear(work);
+        askWantsFocus.current = true;
+      },
+      resetPanels: panels.reset,
       highlight: () => {
         if (registry.context().hasTextSelection) void latest.current.highlightSelection(latest.current.currentCategory);
         else void latest.current.markStep({ categoryId: latest.current.currentCategory });
@@ -2228,7 +2285,8 @@ export function App() {
         </div>
         <div className={captureMode ? "workspace capturing" : "workspace"}>
           {activePdf && outlineOpen && (
-            <aside className="sidebar" aria-label="Outline">
+            <aside className="sidebar" aria-label="Outline" style={{ flexBasis: panels.widths.left }}>
+              <PanelResizer side="left" label="Outline" width={panels.widths.left} onWidth={(w, done) => panels.setWidth("left", w, done)} />
               <h2 className="sidebar-heading">Outline</h2>
               <OutlinePanel outline={outline} onNavigate={navigate} />
             </aside>
@@ -2357,9 +2415,35 @@ export function App() {
               onError={reportError}
             />
           )}
-          {activePdf && annotationsOpen && (
-            <aside className="sidebar right" aria-label="Annotations">
-              <h2 className="sidebar-heading">Annotations</h2>
+          {activePdf && rightPanel && (
+            <aside className="sidebar right" aria-label={RIGHT_PANELS[rightPanel]} style={{ flexBasis: panels.widths.right }}>
+              <PanelResizer side="right" label={RIGHT_PANELS[rightPanel]} width={panels.widths.right} onWidth={(w, done) => panels.setWidth("right", w, done)} />
+              <PanelTabs panel={rightPanel} onPanel={setRightPanel} />
+              {rightPanel === "ask" && activeWork && (
+                <div className="sidebar-panel" role="tabpanel" id="panel-ask" aria-labelledby="panel-tab-ask">
+                  <AskPanel
+                    chat={assistant.chat}
+                    settings={assistant.settings}
+                    status={assistant.status}
+                    limits={assistant.limits}
+                    pageLabel={(p) => activeTab?.labels?.[p] ?? String(p + 1)}
+                    draft={askDrafts[activeWork] ?? ""}
+                    onDraft={(text) => setAskDrafts((d) => ({ ...d, [activeWork]: text }))}
+                    wantsFocus={askWantsFocus}
+                    onSettings={(next) => {
+                      // Turned on just now: go on to the question.
+                      if (next.on && !assistant.settings?.on) askWantsFocus.current = true;
+                      assistant.change(next);
+                    }}
+                    onCheckAgain={assistant.checkAgain}
+                    onAsk={askQuestion}
+                    onStop={() => registry.execute("ask.stop", "other")}
+                    onNewChat={() => registry.execute("ask.newChat", "other")}
+                  />
+                </div>
+              )}
+              {rightPanel === "annotations" && (
+              <div className="sidebar-panel" role="tabpanel" id="panel-annotations" aria-labelledby="panel-tab-annotations">
               <AnnotationsPanel
                 key={activeWork ?? ""}
                 annotations={notes.annotations}
@@ -2381,6 +2465,8 @@ export function App() {
                     : undefined
                 }
               />
+              </div>
+              )}
             </aside>
           )}
         </div>

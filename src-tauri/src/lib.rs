@@ -1,4 +1,5 @@
 mod annotations;
+mod assistant;
 mod db;
 mod documents;
 mod error;
@@ -14,7 +15,7 @@ mod vault_store;
 use std::path::{Path, PathBuf};
 
 use tauri::{
-    ipc::{InvokeBody, Request, Response},
+    ipc::{Channel, InvokeBody, Request, Response},
     AppHandle, Emitter, Manager, State,
 };
 
@@ -640,6 +641,45 @@ async fn read_attachment(app: AppHandle, id: String) -> Result<Response> {
 }
 
 /// The PDFs the app was started with or handed since, not yet taken (each is given once).
+/// Ask (`assistant.rs`): is Claude Code installed and signed in?
+#[tauri::command]
+async fn assistant_status(app: AppHandle) -> Result<assistant::Status> {
+    blocking(app, |_, _| Ok(assistant::status())).await
+}
+
+#[tauri::command]
+async fn assistant_start(app: AppHandle, chat: String, options: assistant::Options, events: Channel<assistant::Event>) -> Result<()> {
+    blocking(app, move |app, _| {
+        let folder = app.state::<DataDir>().0.join("ask");
+        app.state::<assistant::Chats>().start(chat, &options, &folder, move |e| drop(events.send(e)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn assistant_send(app: AppHandle, chat: String, text: String) -> Result<()> {
+    blocking(app, move |app, _| app.state::<assistant::Chats>().send(&chat, &text)).await
+}
+
+#[tauri::command]
+async fn assistant_interrupt(app: AppHandle, chat: String) -> Result<()> {
+    blocking(app, move |app, _| app.state::<assistant::Chats>().interrupt(&chat)).await
+}
+
+/// Ends a chat's process, or every chat's.
+#[tauri::command]
+async fn assistant_close(app: AppHandle, chat: Option<String>) -> Result<()> {
+    blocking(app, move |app, _| {
+        let chats = app.state::<assistant::Chats>();
+        match chat {
+            Some(chat) => chats.close(&chat),
+            None => chats.close_all(),
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 fn take_launch_files(files: State<'_, launch::LaunchFiles>) -> Vec<String> {
     std::mem::take(&mut *files.0.lock().unwrap_or_else(|e| e.into_inner()))
@@ -701,6 +741,7 @@ pub fn run() {
             let files = launch::pdf_args(&std::env::args().collect::<Vec<_>>(), &cwd);
             app.manage(launch::LaunchFiles(std::sync::Mutex::new(files)));
             app.manage(vault_index::IndexCache::default());
+            app.manage(assistant::Chats::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -757,8 +798,20 @@ pub fn run() {
             read_bibliography,
             bibliography_modified,
             link_citekey,
-            locate_work
+            locate_work,
+            assistant_status,
+            assistant_start,
+            assistant_send,
+            assistant_interrupt,
+            assistant_close
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Tourmaline");
+        .build(tauri::generate_context!())
+        .expect("error while running Tourmaline")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(chats) = app.try_state::<assistant::Chats>() {
+                    chats.close_all();
+                }
+            }
+        });
 }

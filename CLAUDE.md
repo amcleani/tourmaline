@@ -80,8 +80,8 @@ product requirement. New context the `when` conditions need goes in
   command offers the same action by keyboard, menu and palette (Close tab,
   Open recent...).
 
-**Frontend ↔ Rust.** `src/platform/index.ts` is the only module that calls
-`invoke`; it falls back to web APIs outside Tauri so the UI runs in a browser
+**Frontend ↔ Rust.** `src/platform/` is the only place that calls `invoke`
+(`index.ts`; `ask.ts` for Ask); it falls back to web APIs outside Tauri so the UI runs in a browser
 and in jsdom tests. Rust commands live in `src-tauri/src/lib.rs`; file I/O and
 hashing run in `spawn_blocking`. PDF bytes return as a binary
 `tauri::ipc::Response`, not JSON. Rust file commands only accept `.pdf` paths
@@ -627,6 +627,33 @@ and from the reader's own). Export all calls `syncStored` first: a closed
 paper may have been annotated in Obsidian. Tests: `test/exportSharing.test.ts`
 (both apps on one vault), `exportStore.test.ts`, `obsidianExport.test.tsx`,
 `obsidianExporter.test.tsx`, `obsidianAnnotator.test.tsx`; tests get `test/stubs/obsidian.ts` for `obsidian`.
+
+**Ask (phase 15).** Questions about the open paper, answered by the Claude
+Code installed and signed in on this computer (desktop app only; off until
+turned on). `src-tauri/src/assistant.rs` is the only code that starts it and
+makes the whole command line: `claude -p` with JSON lines both ways, none of the
+user's own Claude Code setup (`--safe-mode --restricted`), no tools, no saved
+session; model and effort come from fixed lists. It never touches
+credentials; `status()` only asks `claude auth status`. Never widen what it may
+do from the page. One process per paper (`Chats`), ended when the app quits.
+`src/ask/`: `protocol.ts` reads its lines (unknown kinds are ignored),
+`context.ts` is what is sent (the paper's pages in reading order, once per
+process, nearest first up to `PAPER_BUDGET`; then only the page on screen),
+both pure; `asker.ts` keeps the chats, by work id, and the processes: the chat
+is ours, a process is disposable (idle, more than two, another model, a stop
+that isn't answered), and the next question starts one with the paper and the
+chat so far. Starting and ending one paper's process take turns (`inTurn`).
+`useAsk.ts`, `ui/AskPanel.tsx`; answers are drawn by `NoteView`. In a browser a
+stand-in answers. Tests: `test/ask.test.ts`; with the real Claude Code (uses the
+plan): `cargo test real_claude_code -- --ignored`.
+To try it in the dev app while the installed one is open, give it another
+identifier (`npx tauri dev --config '{"identifier":"com.tourmaline.devtest"}'`),
+or single-instance hands the launch to the installed app.
+
+**Side panels.** The right one has tabs (`RightPanel` in `app/session.ts`,
+`PanelTabs`). Widths: `app/panels.ts` (app state `panels`) and `PanelResizer`,
+a window splitter for mouse and keys. The CSS for them is under `.workspace >`,
+because the plugin uses the same `.sidebar` and `.document-area` classes.
 
 **Security.** CSP is set in `src-tauri/tauri.conf.json` (includes
 `'wasm-unsafe-eval'` for pdf.js decoders); window permissions are in

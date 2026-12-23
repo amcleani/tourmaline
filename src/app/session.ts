@@ -39,8 +39,11 @@ export interface Session {
   tabs: SessionTab[];
   active: number;
   outlineOpen: boolean;
-  annotationsOpen: boolean;
+  /** What the panel on the right shows, if it is open. */
+  rightPanel: RightPanel | null;
 }
+
+export type RightPanel = "annotations" | "ask";
 
 export function encodeSession(s: Session): string {
   return JSON.stringify({ v: 1, ...s });
@@ -55,7 +58,9 @@ export function decodeSession(json: string | null | undefined): Session | null {
       .filter((t: unknown): t is SessionTab => typeof (t as SessionTab)?.path === "string" && typeof (t as SessionTab)?.name === "string")
       .map((t: SessionTab) => ({ path: t.path, name: t.name }));
     const active = Number.isInteger(o.active) ? Math.min(Math.max(o.active, 0), Math.max(tabs.length - 1, 0)) : 0;
-    return { tabs, active, outlineOpen: o.outlineOpen === true, annotationsOpen: o.annotationsOpen === true };
+    // (Before Ask there was only `annotationsOpen`.)
+    const rightPanel = o.rightPanel === "ask" || o.rightPanel === "annotations" ? o.rightPanel : o.annotationsOpen === true ? "annotations" : null;
+    return { tabs, active, outlineOpen: o.outlineOpen === true, rightPanel };
   } catch {
     return null;
   }

@@ -4,8 +4,8 @@ import { eventToShortcut, normaliseShortcut, type ShortcutEvent } from "./shortc
 // palette, context menus and keyboard shortcuts are all generated from this one
 // list, so nothing is reachable by keyboard only or by mouse only.
 
-export type MenuId = "File" | "Edit" | "View" | "Navigate" | "Annotate" | "Export" | "Help";
-export const MENU_ORDER: MenuId[] = ["File", "Edit", "View", "Navigate", "Annotate", "Export", "Help"];
+export type MenuId = "File" | "Edit" | "View" | "Navigate" | "Annotate" | "Ask" | "Export" | "Help";
+export const MENU_ORDER: MenuId[] = ["File", "Edit", "View", "Navigate", "Annotate", "Ask", "Export", "Help"];
 
 export interface CommandContext {
   hasDocument: boolean;
@@ -59,6 +59,10 @@ export interface CommandContext {
   canGoForward: boolean;
   /** The second pane (View › Split view) is open. */
   splitOpen: boolean;
+  /** Ask is answering a question about the open paper. */
+  askBusy: boolean;
+  /** There is a chat about the open paper. */
+  hasChat: boolean;
   /** Annotations can be saved into the open file (desktop app, file on disk). */
   canSaveIntoPdf: boolean;
 }
@@ -93,6 +97,8 @@ export const IDLE_CONTEXT: CommandContext = {
   canGoBack: false,
   canGoForward: false,
   splitOpen: false,
+  askBusy: false,
+  hasChat: false,
   canSaveIntoPdf: false,
 };
 
