@@ -105,7 +105,7 @@ import { AskPanel } from "./ui/AskPanel";
 import { PanelResizer } from "./ui/PanelResizer";
 import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
 import { usePanelWidths } from "./app/panels";
-import { useAsk } from "./ask/useAsk";
+import { useAsk, useAsker } from "./ask/useAsk";
 import type { Paper } from "./ask/context";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
 import { CommandPalette } from "./ui/CommandPalette";
@@ -589,6 +589,10 @@ export function App() {
   );
   const closeTab = useCallback((key: string) => closeTabs([key]), [closeTabs]);
 
+  const asker = useAsker();
+  /** Questions typed and not asked yet, by paper. */
+  const askDrafts = useRef(new Map<string, string>());
+
   // ---- Bibliography entries ------------------------------------------------------
 
   /** Updates a tab after its file was linked to an entry (and maybe joined another paper). */
@@ -596,6 +600,12 @@ export function App() {
     async (key: string, info: DocumentInfo) => {
       const tab = tabsRef.current.find((t) => t.key === key);
       if (!tab || tab.fileId !== info.fileId) return;
+      if (tab.workId && tab.workId !== info.workId) {
+        const draft = askDrafts.current.get(tab.workId);
+        if (draft) askDrafts.current.set(info.workId, draft);
+        askDrafts.current.delete(tab.workId);
+        asker.move(tab.workId, info.workId);
+      }
       // Switch to the paper the file now belongs to at once, so nothing made
       // meanwhile lands on a work it has left.
       updateTab(key, {
@@ -610,7 +620,7 @@ export function App() {
         if (pendingVersion && tabsRef.current.find((t) => t.key === key)?.fileId === info.fileId) updateTab(key, { pendingVersion });
       }
     },
-    [checkVersion, updateTab, refreshRecent],
+    [checkVersion, updateTab, refreshRecent, asker],
   );
 
   const linkTab = useCallback(
@@ -914,23 +924,22 @@ export function App() {
 
   // ---- Ask: questions about the open paper --------------------------------------
 
-  const assistant = useAsk(activeWork, rightPanel === "ask" && !!activePdf);
+  const assistant = useAsk(asker, activeWork, rightPanel === "ask" && !!activePdf);
   const askWantsFocus = useRef(false);
-  /** Questions typed and not asked yet, by paper. */
-  const [askDrafts, setAskDrafts] = useState<Record<string, string>>({});
   const askQuestion = (question: string) => {
-    if (!activePdf || !activeTab || !activeWork || !assistant.settings) return;
+    if (!activePdf || !activeTab || !activeWork || !activeFile || !assistant.settings) return;
     const pdf = activePdf;
     const { name, labels, citekey } = activeTab;
     const entry = citekey ? bibliography?.get(citekey) : undefined;
     const paper: Paper = {
+      version: `${activeFile} ${detectColumns}`,
       title: async () => entry?.fields.title ?? (await whileOpen(pdf, pdfTitle(pdf))) ?? name,
       authors: (entry && authorString(entry)) ?? null,
       pageCount: pdf.numPages,
       pageText: async (page) => (await whileOpen(pdf, getPageLines(pdf, page, detectColumns))).lines.map((l) => l.text).join("\n"),
       label: (page) => labels?.[page] ?? null,
     };
-    void assistant.asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings);
+    void asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings);
   };
 
   const pageLabelOf = (tab: Tab | null, a: Annotation) => {
@@ -1540,8 +1549,8 @@ export function App() {
       canGoBack: !!activeHistory?.back.length,
       canGoForward: !!activeHistory?.forward.length,
       splitOpen: split !== null,
-      askBusy: assistant.chat.busy !== null,
-      hasChat: assistant.chat.messages.length > 0,
+      askBusy: assistant.state === "busy",
+      hasChat: assistant.state !== "none",
       canSaveIntoPdf: isTauri() && !!activeTab?.path && !versionPending,
     };
     registry.notifyContextChanged();
@@ -1576,8 +1585,7 @@ export function App() {
     activePlace,
     activeTab?.citekey,
     activeTab?.path,
-    assistant.chat.busy,
-    assistant.chat.messages.length,
+    assistant.state,
     registry,
   ]);
 
@@ -1822,13 +1830,13 @@ export function App() {
       toggleAsk: () => togglePanel("ask"),
       stopAnswer: () => {
         const work = latest.current.activeTab?.workId;
-        if (work) latest.current.assistant.asker.stop(work);
+        if (work) asker.stop(work);
       },
       newChat: () => {
         const work = latest.current.activeTab?.workId;
         if (!work) return;
-        latest.current.assistant.asker.clear(work);
-        askWantsFocus.current = true;
+        asker.clear(work);
+        askWantsFocus.current = latest.current.rightPanel === "ask";
       },
       resetPanels: panels.reset,
       highlight: () => {
@@ -2422,19 +2430,17 @@ export function App() {
               {rightPanel === "ask" && activeWork && (
                 <div className="sidebar-panel" role="tabpanel" id="panel-ask" aria-labelledby="panel-tab-ask">
                   <AskPanel
-                    chat={assistant.chat}
+                    // A paper's own scroll place, draft and announcements.
+                    key={activeWork}
+                    asker={asker}
+                    paper={activeWork}
                     settings={assistant.settings}
                     status={assistant.status}
-                    limits={assistant.limits}
                     pageLabel={(p) => activeTab?.labels?.[p] ?? String(p + 1)}
-                    draft={askDrafts[activeWork] ?? ""}
-                    onDraft={(text) => setAskDrafts((d) => ({ ...d, [activeWork]: text }))}
+                    draft={askDrafts.current.get(activeWork) ?? ""}
+                    onDraft={(text) => askDrafts.current.set(activeWork, text)}
                     wantsFocus={askWantsFocus}
-                    onSettings={(next) => {
-                      // Turned on just now: go on to the question.
-                      if (next.on && !assistant.settings?.on) askWantsFocus.current = true;
-                      assistant.change(next);
-                    }}
+                    onSettings={assistant.change}
                     onCheckAgain={assistant.checkAgain}
                     onAsk={askQuestion}
                     onStop={() => registry.execute("ask.stop", "other")}

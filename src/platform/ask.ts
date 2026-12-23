@@ -23,7 +23,7 @@ export interface AskProcesses {
 
 export async function askStatus(): Promise<AskStatus> {
   if (isTauri()) return invoke<AskStatus>("assistant_status");
-  return { problem: null, version: "stand-in", plan: null, method: "stand-in", detail: null };
+  return { problem: null, version: "stand-in", plan: null, method: "claude.ai", detail: null };
 }
 
 const desktop: AskProcesses = {

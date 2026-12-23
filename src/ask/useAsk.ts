@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { getState, setState } from "../platform";
 import { askProcesses, askStatus, type AskStatus } from "../platform/ask";
-import { Asker, EMPTY_CHAT } from "./asker";
+import { Asker } from "./asker";
 import { decodeAskSettings, DEFAULT_ASK, type AskSettings } from "./settings";
 
-/** Ask for the whole app: its settings, whether it can work here, and the chats. `showing`: the panel is on screen. */
-export function useAsk(paper: string | null, showing: boolean) {
-  const asker = useMemo(() => new Asker(askProcesses()), []);
-  useSyncExternalStore(asker.subscribe, asker.getVersion);
+/** The app's chats. */
+export const useAsker = () => useMemo(() => new Asker(askProcesses()), []);
+
+/**
+ * Ask for the whole app: its settings and whether it can work here.
+ * `showing`: the panel is on screen. What commands need of the open paper's
+ * chat is a plain value, so that the app doesn't render with every bit of an
+ * answer: only the panel follows the chat itself (AskPanel).
+ */
+export function useAsk(asker: Asker, paper: string | null, showing: boolean) {
+  const state = useSyncExternalStore(asker.subscribe, () => {
+    const chat = paper ? asker.chat(paper) : null;
+    return chat?.busy ? "busy" : chat?.messages.length ? "idle" : "none";
+  });
 
   const [settings, setSettings] = useState<AskSettings | null>(null);
   useEffect(() => {
@@ -42,9 +52,8 @@ export function useAsk(paper: string | null, showing: boolean) {
   }, [on, checks]);
 
   return {
-    asker,
-    chat: paper ? asker.chat(paper) : EMPTY_CHAT,
-    limits: asker.limits,
+    /** The open paper's chat: being answered, idle, or none yet. */
+    state,
     settings,
     change,
     status,

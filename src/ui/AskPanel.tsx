@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { Chat, Message } from "../ask/asker";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Asker, Message } from "../ask/asker";
 import type { Limit } from "../ask/protocol";
 import { EFFORTS, MODELS, type AskEffort, type AskModel, type AskSettings } from "../ask/settings";
 import { NoteView } from "../notes/NoteView";
@@ -7,16 +7,17 @@ import type { AskStatus } from "../platform/ask";
 import { Icon } from "./icons";
 
 interface Props {
-  chat: Chat;
+  asker: Asker;
+  /** The open paper's work id. */
+  paper: string;
   settings: AskSettings | null;
   /** Null while it is being found out. */
   status: AskStatus | null;
-  limits: { session: Limit | null; week: Limit | null } | null;
   pageLabel: (page: number) => string;
-  /** What was typed and not sent, kept while the panel is closed or shows another paper. */
+  /** What was typed and not sent when the panel was last closed or showed another paper. Read once. */
   draft: string;
   onDraft: (text: string) => void;
-  /** Set when the question box should take focus as soon as it is there. */
+  /** Set when the panel should take focus: the question box, once it is there. */
   wantsFocus: React.RefObject<boolean>;
   onSettings: (settings: AskSettings) => void;
   onCheckAgain: () => void;
@@ -26,7 +27,24 @@ interface Props {
 }
 
 export function AskPanel(props: Props) {
-  const { settings, status, onSettings, onCheckAgain } = props;
+  const { wantsFocus } = props;
+  const root = useRef<HTMLDivElement>(null);
+  // Focus waits on the panel itself while there is no box yet (Claude Code is
+  // being looked for), and goes on to the box unless the reader has moved it.
+  useEffect(() => {
+    const box = root.current?.querySelector<HTMLElement>(".ask-question");
+    if (wantsFocus.current || (box && document.activeElement === root.current)) (box ?? root.current)?.focus();
+    wantsFocus.current = false;
+  });
+  return (
+    <div ref={root} className="ask-root" tabIndex={-1}>
+      <Contents {...props} />
+    </div>
+  );
+}
+
+function Contents(props: Props) {
+  const { settings, status, onSettings, onCheckAgain, wantsFocus } = props;
   if (!settings) return null;
   if (!settings.on) {
     return (
@@ -36,7 +54,12 @@ export function AskPanel(props: Props) {
           When you ask, the paper’s text, the page you are on and your question are sent to Anthropic. Nothing is sent when you only open or read a
           paper.
         </p>
-        <button type="button" className="button primary" onClick={() => onSettings({ ...settings, on: true })}>
+        <button type="button" className="button primary" onClick={() => {
+            // (The button goes away; focus goes on to the question.)
+            wantsFocus.current = true;
+            onSettings({ ...settings, on: true });
+          }}
+        >
           Turn on Ask
         </button>
       </div>
@@ -47,7 +70,14 @@ export function AskPanel(props: Props) {
     return (
       <div className="ask-setup" role="status">
         <Problem status={status} />
-        <button type="button" className="button" onClick={onCheckAgain}>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            wantsFocus.current = true;
+            onCheckAgain();
+          }}
+        >
           Check again
         </button>
       </div>
@@ -79,25 +109,37 @@ function Problem({ status }: { status: AskStatus }) {
 
 const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
-function Conversation({ chat, settings, limits, pageLabel, draft, onDraft, wantsFocus, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
+function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
+  useSyncExternalStore(asker.subscribe, asker.getVersion);
+  const chat = asker.chat(paper);
   const id = useId();
-  const box = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!wantsFocus.current) return;
-    wantsFocus.current = false;
-    box.current?.focus();
-  });
+  const content = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState(kept);
+  const write = (text: string) => {
+    setDraft(text);
+    onDraft(text);
+  };
 
-  // Follows the answer as it comes, unless the reader scrolled up to read.
+  // Follows the answer as it comes, until the reader scrolls up to read. It
+  // goes by the content's height, which formulas change after the answer's
+  // text is in.
   const following = useRef(true);
+  const lastTop = useRef(0);
+  const toEnd = () => {
+    if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+  };
   const count = chat.messages.length;
   useLayoutEffect(() => {
     following.current = true;
+    toEnd();
   }, [count]);
-  useLayoutEffect(() => {
-    if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight;
-  });
+  useEffect(() => {
+    if (!content.current) return;
+    const observer = new ResizeObserver(toEnd);
+    observer.observe(content.current);
+    return () => observer.disconnect();
+  }, []);
 
   const [announcement, setAnnouncement] = useState("");
   const last = chat.messages.at(-1);
@@ -112,7 +154,7 @@ function Conversation({ chat, settings, limits, pageLabel, draft, onDraft, wants
   const send = () => {
     if (chat.busy || !draft.trim()) return;
     onAsk(draft);
-    onDraft("");
+    write("");
   };
 
   return (
@@ -125,14 +167,19 @@ function Conversation({ chat, settings, limits, pageLabel, draft, onDraft, wants
         aria-label="Chat about this paper"
         onScroll={(e) => {
           const el = e.currentTarget;
-          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (left <= 2) following.current = true;
+          else if (el.scrollTop < lastTop.current) following.current = false;
+          lastTop.current = el.scrollTop;
         }}
       >
+        <div ref={content}>
         {count === 0 && <p className="muted">Ask anything about this paper. Claude has read it and knows which page you are on.</p>}
         {chat.messages.map((m) => (
           <Exchange key={m.id} message={m} page={pageLabel(m.page)} />
         ))}
         {chat.busy && chat.busy !== "writing" && <p className="ask-busy muted">{BUSY[chat.busy]}</p>}
+        </div>
       </div>
       <div className="visually-hidden" role="status">
         {chat.busy ? BUSY[chat.busy] : announcement}
@@ -156,15 +203,15 @@ function Conversation({ chat, settings, limits, pageLabel, draft, onDraft, wants
         </label>
         <textarea
           id={`${id}-question`}
-          ref={box}
           className="text-input ask-question"
           rows={3}
           placeholder="Ask about this paper"
           value={draft}
-          onChange={(e) => onDraft(e.target.value)}
+          onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {
             // Shift+Enter starts a new line. (Enter that ends composing a character doesn't send.)
-            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+            // Alt+Enter is a command's.
+            if (e.key !== "Enter" || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
             e.preventDefault();
             send();
           }}
@@ -199,22 +246,35 @@ function Conversation({ chat, settings, limits, pageLabel, draft, onDraft, wants
             <Icon name="add" size={16} />
           </button>
           {chat.busy ? (
-            <button type="button" className="icon-button" onClick={onStop} title="Stop answering" aria-label="Stop answering">
+            // Keys: as one element, the click that stops would go on to submit
+            // the form, and a double click on Ask would stop the answer.
+            <button
+              key="stop"
+              type="button"
+              className="icon-button"
+              onClick={(e) => e.detail < 2 && onStop()}
+              title="Stop answering"
+              aria-label="Stop answering"
+            >
               <Icon name="stop" size={16} />
             </button>
           ) : (
-            <button type="submit" className="icon-button" disabled={!draft.trim()} title="Ask (Enter)" aria-label="Ask">
+            <button key="ask" type="submit" className="icon-button" disabled={!draft.trim()} title="Ask (Enter)" aria-label="Ask">
               <Icon name="send" size={16} />
             </button>
           )}
         </div>
-        <Usage limits={limits} />
+        <Usage limits={asker.limits} />
+        {status?.method && status.method !== "claude.ai" && (
+          <p className="small muted ask-usage">Claude Code isn’t using a Claude plan here (it is signed in with {status.method}), so answers may be billed.</p>
+        )}
       </form>
     </div>
   );
 }
 
-function Exchange({ message, page }: { message: Message; page: string }) {
+/** (Memo: only the last one changes while an answer comes in.) */
+const Exchange = memo(function Exchange({ message, page }: { message: Message; page: string }) {
   return (
     <article className="ask-exchange" aria-label={`Question on page ${page}`}>
       <div className="ask-asked">
@@ -226,10 +286,10 @@ function Exchange({ message, page }: { message: Message; page: string }) {
       {message.state === "failed" && <p className="ask-error">Couldn’t answer: {message.error}</p>}
     </article>
   );
-}
+});
 
 /** How much of the plan's limits is used, as Claude Code last said. */
-function Usage({ limits }: { limits: Props["limits"] }) {
+function Usage({ limits }: { limits: Asker["limits"] }) {
   if (!limits) return null;
   const percent = (l: Limit) => `${Math.round(l.used * 100)}%`;
   const parts = [limits.session && `${percent(limits.session)} of the 5-hour limit`, limits.week && `${percent(limits.week)} of the weekly limit`].filter(Boolean);

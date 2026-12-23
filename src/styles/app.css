@@ -273,8 +273,13 @@ kbd {
 /* A side panel's width is its flex-basis (PanelResizer); in a small window it
    gives way so that the document keeps its minimum. (The desktop app only: the
    plugin's tab has these panels too, but not in a workspace.) */
-.workspace > .sidebar { position: relative; width: auto; flex: 0 1 280px; min-width: 200px; }
-.workspace > .document-area { min-width: 320px; }
+.workspace > .sidebar { position: relative; width: auto; flex: 0 1 280px; min-width: min(200px, 25%); }
+.workspace > .sidebar.right { width: auto; }
+/* (Room for the resizer beside the outline's scrollbar.) */
+.workspace > .sidebar:not(.right) { padding-right: 7px; }
+/* The shares add up to the workspace at most, however small it is; see minDocument in app/panels.ts. */
+.workspace > .document-area { min-width: min(320px, 40%); }
+.workspace:has(> .split-pane) > :is(.document-area, .split-pane) { min-width: min(240px, 25%); }
 .sidebar-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .panel-resizer {
   position: absolute;
@@ -800,6 +805,7 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .sidebar.right { border-right: 0; border-left: 1px solid var(--border); width: 320px; }
 
 /* Ask */
+.ask-root { flex: 1; min-height: 0; display: flex; flex-direction: column; outline: none; }
 .ask-setup { padding: 4px 14px; margin: 0; }
 .ask-setup p { margin: 0 0 12px; }
 .ask-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1043,9 +1049,11 @@ div.indented { margin-left: 24px; }
 @media (max-width: 760px) {
   .workspace:has(.split-pane) { flex-direction: column; }
   .split-pane { border-left: 0; border-top: 2px solid var(--border); }
-  /* (Stacked: the basis would be a height.) */
-  .workspace:has(.split-pane) > .sidebar { flex-basis: auto !important; }
-  .workspace:has(.split-pane) .panel-resizer { display: none; }
+  /* Stacked: a panel's basis would be a height. */
+  .workspace:has(> .split-pane) > :is(.document-area, .split-pane) { min-width: 0; min-height: 0; }
+  .workspace:has(> .split-pane) > .sidebar { flex: 0 0 30% !important; border: 0; border-bottom: 1px solid var(--border); }
+  .workspace:has(> .split-pane) > .sidebar.right { border: 0; border-top: 1px solid var(--border); }
+  .workspace:has(> .split-pane) .panel-resizer { display: none; }
 }
 
 /* Right-click menu */

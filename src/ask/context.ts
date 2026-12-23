@@ -3,6 +3,8 @@
 
 /** The paper as Ask reads it. Pages are 0-based here and 1-based in what is sent. */
 export interface Paper {
+  /** What `pageText` reads: this version of the file, read this way. Another one's pages needn't be the same. */
+  version: string;
   title: () => Promise<string>;
   authors: string | null;
   pageCount: number;

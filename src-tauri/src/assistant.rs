@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 const MIN_VERSION: [u32; 3] = [2, 1, 332];
 const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 const EFFORTS: [&str; 3] = ["low", "medium", "high"];
-/// Processes at once, whatever the page asks for.
+/// Processes at once, whatever the page asks for (`LIMIT` in asker.ts).
 const MAX_CHATS: usize = 4;
 
 fn message(text: impl Into<String>) -> Error {
@@ -114,10 +114,11 @@ fn capture(program: &Path, args: &[&str]) -> Result<String> {
     let mut child = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().ok_or_else(|| message("no output"))?;
     // Read on the side: a full pipe would keep the program from ending.
-    let reader = std::thread::spawn(move || {
+    let (done, text) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = stdout.read_to_end(&mut text);
-        text
+        let _ = done.send(text);
     });
     let start = Instant::now();
     while child.try_wait()?.is_none() {
@@ -128,7 +129,8 @@ fn capture(program: &Path, args: &[&str]) -> Result<String> {
         }
         std::thread::sleep(Duration::from_millis(30));
     }
-    let text = reader.join().map_err(|_| message("Claude Code's answer couldn't be read"))?;
+    // (Something it started could hold the pipe open after it has ended.)
+    let text = text.recv_timeout(Duration::from_secs(5)).map_err(|_| message("Claude Code's answer couldn't be read"))?;
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
@@ -368,7 +370,6 @@ impl Chats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     fn options(model: &str, effort: &str) -> Options {
         Options { model: model.into(), effort: effort.into(), instructions: "Be brief.".into() }

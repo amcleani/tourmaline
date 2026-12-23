@@ -9,8 +9,9 @@ export interface PanelWidths {
 export const DEFAULT_WIDTHS: PanelWidths = { left: 280, right: 340 };
 export const MIN_PANEL = 200;
 export const MAX_PANEL = 1200;
-/** The document keeps at least this much (`.document-area` in app.css). */
-export const MIN_DOCUMENT = 320;
+/** What the document keeps of a workspace this wide, or the document and the split pane together (the minimums in app.css). */
+export const minDocument = (workspace: number, split: boolean) =>
+  split ? 2 * Math.min(240, workspace * 0.25) : Math.min(320, workspace * 0.4);
 
 export const clampPanel = (width: number, max = MAX_PANEL) => Math.round(Math.max(MIN_PANEL, Math.min(width, max, MAX_PANEL)));
 

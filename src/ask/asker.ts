@@ -37,10 +37,13 @@ const IDLE_MS = 15 * 60_000;
 const STOP_MS = 4_000;
 /** Redraws while an answer comes in are at least this far apart. */
 const DRAW_MS = 80;
-/** Less text than this per page: a scan. */
+/** The most Rust allows (assistant.rs): more than MAX_PROCESSES only while all are answering. */
+const LIMIT = 4;
+/** Less text than this on most pages: a scan. */
 const SCANNED = 40;
 
 interface Process {
+  /** The model, the effort and the version of the paper it was started with. */
   settings: string;
   sent: Set<number>;
   used: number;
@@ -117,24 +120,33 @@ export class Asker {
     const message: Message = { id, question: question.trim(), page, answer: "", state: "answering", error: null };
     this.update(paper, { messages: [...this.chat(paper).messages, message], busy: "reading" });
     try {
-      const wanted = `${settings.model} ${settings.effort}`;
+      const wanted = [settings.model, settings.effort, source.version].join(" ");
       let process = this.processes.get(paper);
       if (process && process.settings !== wanted) {
         this.end(paper);
         process = undefined;
       }
       let text: string;
+      let pages: PageOfText[];
       if (process) {
         clearTimeout(process.idle);
-        text = questionText(message.question, page, await this.unsent(process, source, page), source.label);
+        pages = await this.unsent(process, source, page);
         if (!this.answering(paper, id)) return;
+        text = questionText(message.question, page, pages, source.label);
       } else {
         const [title, read] = await Promise.all([source.title(), readPaper(source, page, this.budget)]);
         if (!this.answering(paper, id)) return;
-        const characters = read.pages.reduce((n, p) => n + p.text.trim().length, 0);
-        this.update(paper, { gap: characters < SCANNED * read.pages.length ? "no-text" : read.complete ? null : "part" });
-        process = { settings: wanted, sent: new Set(read.pages.map((p) => p.index)), used: 0 };
+        pages = read.pages;
+        const empty = pages.filter((p) => p.text.trim().length < SCANNED).length;
+        this.update(paper, { gap: empty > pages.length / 2 ? "no-text" : read.complete ? null : "part" });
+        process = { settings: wanted, sent: new Set(), used: 0 };
         text = `${openingText({ ...source, title }, read, earlier)}\n\n${questionText(message.question, page, [], source.label)}`;
+        // Chats of the page before a reload, which nothing listens to any more.
+        await (this.cleared ??= this.platform.closeAll()).catch((e) => {
+          this.cleared = null;
+          throw e;
+        });
+        if (!this.answering(paper, id)) return;
         await this.start(paper, process, settings);
         if (!this.answering(paper, id)) return;
       }
@@ -143,6 +155,7 @@ export class Asker {
       process.used = Date.now();
       this.update(paper, { busy: "waiting" });
       await this.platform.send(paper, text);
+      pages.forEach((p) => process.sent.add(p.index));
     } catch (e) {
       if (!this.answering(paper, id)) return;
       this.end(paper);
@@ -153,16 +166,12 @@ export class Asker {
   /** The page being read and its neighbours, if this process hasn't had them (a long document). */
   private async unsent(process: Process, source: Paper, page: number): Promise<PageOfText[]> {
     const missing = [page - 1, page, page + 1].filter((i) => i >= 0 && i < source.pageCount && !process.sent.has(i));
-    const pages = await Promise.all(missing.map(async (index) => ({ index, text: await source.pageText(index) })));
-    missing.forEach((i) => process.sent.add(i));
-    return pages;
+    return Promise.all(missing.map(async (index) => ({ index, text: await source.pageText(index) })));
   }
 
   private async start(paper: string, process: Process, settings: AskSettings) {
-    // Chats of the page before a reload, which nothing listens to any more.
-    await (this.cleared ??= this.platform.closeAll());
-    const others = [...this.processes].filter(([key]) => !this.chat(key).busy).sort((a, b) => a[1].used - b[1].used);
-    while (this.processes.size >= MAX_PROCESSES && others.length > 0) this.end(others.shift()![0]);
+    this.trim(MAX_PROCESSES - 1);
+    if (this.processes.size >= LIMIT) throw new Error("Claude is still answering about other papers. Wait for one of them, or stop it, then ask again.");
     this.processes.set(paper, process);
     const options = { model: settings.model, effort: settings.effort, instructions: INSTRUCTIONS };
     await this.inTurn(paper, () =>
@@ -171,6 +180,12 @@ export class Asker {
         if (this.processes.get(paper) === process) this.receive(paper, process, event);
       }),
     );
+  }
+
+  /** Ends idle processes, the one used longest ago first, until `keep` are left. */
+  private trim(keep: number) {
+    const idle = [...this.processes].filter(([key]) => !this.chat(key).busy).sort((a, b) => a[1].used - b[1].used);
+    while (this.processes.size > keep && idle.length > 0) this.end(idle.shift()![0]);
   }
 
   private inTurn(paper: string, call: () => Promise<void>): Promise<void> {
@@ -222,6 +237,7 @@ export class Asker {
       process.idle = setTimeout(() => this.end(paper), IDLE_MS);
     }
     this.updateLast(paper, { state, error }, { busy: null });
+    this.trim(MAX_PROCESSES);
   }
 
   /** Stops the answer being written; what there is of it stays. */
@@ -243,6 +259,22 @@ export class Asker {
     this.platform.interrupt(paper).catch(() => {
       if (this.processes.get(paper) === process && process.stopping) giveUp();
     });
+  }
+
+  /**
+   * The paper is now known by another id (it was linked to an entry that had
+   * one): its chat goes along, unless that id has a chat of its own.
+   */
+  move(from: string, to: string) {
+    const chat = this.chats.get(from);
+    if (from === to || !chat) return;
+    this.stop(from);
+    this.end(from);
+    // (A stop that was still waiting for its answer.)
+    if (this.chat(from).busy) this.finish(from, "stopped", null);
+    if (this.chat(to).messages.length === 0) this.chats.set(to, this.chat(from));
+    this.chats.delete(from);
+    this.changed();
   }
 
   /** Forgets the chat about a paper. */

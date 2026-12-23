@@ -32,7 +32,8 @@ describe("what Claude Code prints", () => {
   });
 });
 
-const paper = (pages: string[]): Paper => ({
+const paper = (pages: string[], version = "v1"): Paper => ({
+  version,
   title: async () => "On Bets",
   authors: "Ann Lee",
   pageCount: pages.length,
@@ -82,7 +83,7 @@ class Fake implements AskProcesses {
     if (this.answersStop) this.line(chat, '{"type":"result","subtype":"error_during_execution","is_error":true}');
   };
   close = async (chat: string) => void this.calls.push(`close ${chat}`);
-  closeAll = async () => void this.calls.push("closeAll");
+  closeAll = async (): Promise<void> => void this.calls.push("closeAll");
   line(chat: string, line: string) {
     this.events.get(chat)!({ type: "line", line });
   }
@@ -204,6 +205,64 @@ describe("chats", () => {
     await vi.waitFor(() => expect(fake.calls.at(-1)).toBe("close a"));
     expect(asker.chat("a").messages).toEqual([]);
     expect(fake.sent).toEqual([]);
+  });
+
+  it("starts again for another version of the paper, whose text Claude doesn't have", async () => {
+    await asker.ask("a", p, 0, "What?", settings);
+    answer("a", "This.");
+    await asker.ask("a", paper(["new text"], "v2"), 0, "And?", settings);
+    expect(fake.calls).toEqual(["closeAll", "start a opus", "close a", "start a opus"]);
+    expect(fake.sent[1]).toContain("new text");
+  });
+
+  it("sends a long document's pages again if the question they were for was stopped", async () => {
+    asker = new Asker(fake, 100);
+    await asker.ask("a", p, 0, "What?", settings);
+    answer("a", "This.");
+    const asking = asker.ask("a", p, 2, "And?", settings);
+    asker.stop("a");
+    await asking;
+    await asker.ask("a", p, 2, "And now?", settings);
+    expect(fake.sent).toHaveLength(2);
+    expect(fake.sent[1]).toContain("threethree");
+  });
+
+  it("gives Claude the paper after a stop while the first process was about to start", async () => {
+    let cleared!: () => void;
+    fake.closeAll = () => new Promise<void>((r) => (cleared = r));
+    const asking = asker.ask("a", p, 0, "What?", settings);
+    await vi.waitFor(() => expect(cleared).toBeDefined());
+    asker.stop("a");
+    cleared();
+    await asking;
+    await asker.ask("a", p, 0, "Again?", settings);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toContain("<paper>");
+  });
+
+  it("goes back to two processes once several papers' answers are in", async () => {
+    for (const chat of ["a", "b", "c", "d"]) await asker.ask(chat, p, 0, "What?", settings);
+    await asker.ask("e", p, 0, "What?", settings);
+    expect(asker.chat("e").messages[0]).toMatchObject({ state: "failed", error: expect.stringContaining("other papers") });
+    for (const chat of ["a", "b", "c", "d"]) answer(chat, "This.");
+    await vi.waitFor(() => expect(fake.calls.filter((c) => c.startsWith("close "))).toHaveLength(2));
+    expect(asker.chat("a").messages[0].answer).toBe("This.");
+  });
+
+  it("takes the chat along when the paper gets another id", async () => {
+    await asker.ask("a", p, 0, "What?", settings);
+    answer("a", "This.");
+    await asker.ask("a", p, 0, "More?", settings);
+    fake.answersStop = false;
+    asker.move("a", "b");
+    expect(asker.chat("a").messages).toEqual([]);
+    expect(asker.chat("b")).toMatchObject({ busy: null, messages: [{ answer: "This." }, { state: "stopped" }] });
+    await asker.ask("b", p, 0, "And?", settings);
+    expect(fake.sent.at(-1)).toContain("Reader: What?\nYou: This.");
+    // A chat the other id has is kept.
+    await asker.ask("c", p, 0, "Other?", settings);
+    asker.move("c", "b");
+    expect(asker.chat("b").messages).toHaveLength(3);
   });
 
   it("reports a process that can't be started", async () => {

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { clampPanel, DEFAULT_WIDTHS, MAX_PANEL, MIN_DOCUMENT, MIN_PANEL } from "../app/panels";
+import { clampPanel, DEFAULT_WIDTHS, MAX_PANEL, minDocument, MIN_PANEL } from "../app/panels";
 
 interface Props {
   side: "left" | "right";
@@ -19,8 +19,12 @@ export function PanelResizer({ side, label, width, onWidth }: Props) {
   /** The panel's width on screen, which a small window can make less than `width`, and the most it can have. */
   const measure = (el: HTMLElement) => {
     const shown = el.parentElement?.getBoundingClientRect().width || width;
-    const pages = el.closest(".workspace")?.querySelector(".document-area")?.getBoundingClientRect().width;
-    return { shown, max: pages ? Math.max(MIN_PANEL, shown + pages - MIN_DOCUMENT) : MAX_PANEL };
+    const workspace = el.closest(".workspace");
+    const panes = [...(workspace?.querySelectorAll(".document-area, .split-pane") ?? [])].map((p) => p.getBoundingClientRect().width);
+    const pages = panes.reduce((a, b) => a + b, 0);
+    if (!workspace || !pages) return { shown, max: MAX_PANEL };
+    const least = minDocument(workspace.getBoundingClientRect().width, panes.length > 1);
+    return { shown, max: Math.max(MIN_PANEL, shown + pages - least) };
   };
   const wider = side === "left" ? 1 : -1;
 
@@ -37,6 +41,9 @@ export function PanelResizer({ side, label, width, onWidth }: Props) {
       title="Drag to resize; double-click for the usual width"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
+        // Dragging mustn't select the page's text; the click still gives focus.
+        e.preventDefault();
+        e.currentTarget.focus();
         const { shown, max } = measure(e.currentTarget);
         drag.current = { x: e.clientX, width: shown, max, last: width };
         e.currentTarget.setPointerCapture?.(e.pointerId);
