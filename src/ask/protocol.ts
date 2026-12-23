@@ -13,6 +13,10 @@ export type AnswerEvent =
   | { kind: "text"; text: string }
   /** The answer goes on in a new paragraph. */
   | { kind: "break" }
+  /** It looks something up in the vault. */
+  | { kind: "lookup" }
+  /** Files it opened (full paths). */
+  | { kind: "opened"; paths: string[] }
   | { kind: "limits"; session: Limit | null; week: Limit | null }
   /** Anthropic's servers didn't answer; it tries again by itself. */
   | { kind: "retry" }
@@ -45,7 +49,17 @@ export function readLine(line: string): AnswerEvent | null {
         const delta = object(event.delta);
         return delta.type === "text_delta" && string(delta.text) ? { kind: "text", text: string(delta.text) } : null;
       }
-      return event.type === "content_block_start" && object(event.content_block).type === "text" ? { kind: "break" } : null;
+      if (event.type !== "content_block_start") return null;
+      const block = object(event.content_block).type;
+      return block === "text" ? { kind: "break" } : block === "tool_use" ? { kind: "lookup" } : null;
+    }
+    case "assistant": {
+      const content = object(m.message).content;
+      const paths = (Array.isArray(content) ? content : [])
+        .map(object)
+        .filter((c) => c.type === "tool_use" && c.name === "Read")
+        .map((c) => string(object(c.input).file_path));
+      return paths.some(Boolean) ? { kind: "opened", paths: paths.filter(Boolean) } : null;
     }
     case "rate_limit_event": {
       const windows = object(object(m.rate_limit_info).unifiedWindows);

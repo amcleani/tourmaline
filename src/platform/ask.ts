@@ -11,14 +11,30 @@ export interface AskStatus {
   detail: string | null;
 }
 
-export type AskProcessEvent = { type: "line"; line: string } | { type: "exit"; detail: string };
+export type AskProcessEvent =
+  | { type: "line"; line: string }
+  /** Claude asks to change a note of the vault: answer with `permit`. */
+  | { type: "write"; id: string; path: string; before: string | null; after: string }
+  | { type: "writeCancelled"; id: string }
+  | { type: "exit"; detail: string };
+
+export interface AskOptions {
+  model: string;
+  effort: string;
+  instructions: string;
+}
 
 /** A part of a message: text, or a PNG in base64. */
 export type AskContent = { type: "text"; text: string } | { type: "image"; png: string };
 
 export interface AskProcesses {
-  start(chat: string, options: { model: string; effort: string; instructions: string }, onEvent: (event: AskProcessEvent) => void): Promise<void>;
+  /** `vault`: Claude may read the chosen vault, and ask to change its notes. */
+  start(chat: string, options: AskOptions, vault: boolean, onEvent: (event: AskProcessEvent) => void): Promise<void>;
   send(chat: string, content: AskContent[]): Promise<void>;
+  /** The vault's own rules for Claude (its CLAUDE.md); null without a vault. */
+  vaultRules(): Promise<string | null>;
+  /** The reader's answer to a change; `before` is the note they were shown. */
+  permit(chat: string, request: string, allow: boolean, before: string | null): Promise<void>;
   interrupt(chat: string): Promise<void>;
   close(chat: string): Promise<void>;
   closeAll(): Promise<void>;
@@ -30,24 +46,26 @@ export async function askStatus(): Promise<AskStatus> {
 }
 
 const desktop: AskProcesses = {
-  async start(chat, options, onEvent) {
+  async start(chat, options, vault, onEvent) {
     const { Channel } = await import("@tauri-apps/api/core");
     const events = new Channel<AskProcessEvent>();
     events.onmessage = onEvent;
-    await invoke("assistant_start", { chat, options, events });
+    await invoke("assistant_start", { chat, options, vault, events });
   },
   send: (chat, content) => invoke("assistant_send", { chat, content }),
+  vaultRules: () => invoke("assistant_vault_rules"),
+  permit: (chat, request, allow, before) => invoke("assistant_permit", { chat, request, allow, before }),
   interrupt: (chat) => invoke("assistant_interrupt", { chat }),
   close: (chat) => invoke("assistant_close", { chat }),
   closeAll: () => invoke("assistant_close", { chat: null }),
 };
 
-/** Answers every question with a few words, a list and formulas, bit by bit. */
+/** Answers every question with a few words, a list and formulas, bit by bit; one with "write" in it asks to change a note first. */
 function standIn(): AskProcesses {
-  const chats = new Map<string, { onEvent: (e: AskProcessEvent) => void; timer?: ReturnType<typeof setInterval> }>();
+  const chats = new Map<string, { onEvent: (e: AskProcessEvent) => void; timer?: ReturnType<typeof setInterval>; permitted?: () => void }>();
   const say = (chat: string, message: unknown) => chats.get(chat)?.onEvent({ type: "line", line: JSON.stringify(message) });
   return {
-    async start(chat, _options, onEvent) {
+    async start(chat, _options, _vault, onEvent) {
       chats.set(chat, { onEvent });
     },
     async send(chat, content) {
@@ -58,6 +76,10 @@ function standIn(): AskProcesses {
       const c = chats.get(chat);
       if (!c) throw new Error("the chat has ended");
       say(chat, { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.08, resetsAt: Date.now() / 1000 + 7200 } } } });
+      if (/write/i.test(text.split("\n\n").at(-1) ?? "")) {
+        c.onEvent({ type: "write", id: "w", path: "Inbox/stand-in.md", before: "# Title\n\nOne\nTwo\nThree\nFour\nFive\n", after: "# Title\n\nOne\nTwo\nThree and a half\nFour\nFive\nSix\n" });
+        await new Promise<void>((r) => (c.permitted = r));
+      }
       let at = 0;
       c.timer = setInterval(() => {
         const delta = answer.slice(at, (at += 6));
@@ -67,6 +89,10 @@ function standIn(): AskProcesses {
           say(chat, { type: "result", subtype: "success", is_error: false, result: answer });
         }
       }, 40);
+    },
+    vaultRules: async () => null,
+    async permit(chat) {
+      chats.get(chat)?.permitted?.();
     },
     async interrupt(chat) {
       clearInterval(chats.get(chat)?.timer);

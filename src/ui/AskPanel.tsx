@@ -1,10 +1,11 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Asker, Message } from "../ask/asker";
 import type { Passage, ReadyQuestion } from "../ask/passage";
 import type { Limit } from "../ask/protocol";
 import { EFFORTS, MODELS, type AskEffort, type AskModel, type AskSettings } from "../ask/settings";
 import { NoteView } from "../notes/NoteView";
 import type { AskStatus } from "../platform/ask";
+import { AskWrite } from "./AskWrite";
 import { Icon } from "./icons";
 
 interface Props {
@@ -61,6 +62,7 @@ function Contents(props: Props) {
           When you ask, the paper’s text, the page you are on and your question are sent to Anthropic. Nothing is sent when you only open or read a
           paper.
         </p>
+        <p>Claude can also read the notes in the Obsidian vault you have chosen in Tourmaline. It changes a note only when you ask, and after you allow it.</p>
         <button type="button" className="button primary" onClick={() => {
             // (The button goes away; focus goes on to the question.)
             wantsFocus.current = true;
@@ -114,7 +116,7 @@ function Problem({ status }: { status: AskStatus }) {
   }
 }
 
-const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
+const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", searching: "Looking in your notes…", asking: "Waiting for you to allow a change to a note.", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
 function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
   useSyncExternalStore(asker.subscribe, asker.getVersion);
@@ -158,6 +160,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
     wasBusy.current = chat.busy !== null;
   }, [chat.busy, last]);
 
+  const permit = useCallback((id: string, allow: boolean) => asker.permit(paper, id, allow), [asker, paper]);
   const send = () => {
     if (chat.busy || !draft.trim()) return;
     onAsk(draft);
@@ -183,7 +186,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
         <div ref={content}>
         {count === 0 && <p className="muted">Ask anything about this paper. Claude has read it and knows which page you are on.</p>}
         {chat.messages.map((m) => (
-          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} />
+          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} onPermit={permit} />
         ))}
         {chat.busy && chat.busy !== "writing" && <p className="ask-busy muted">{BUSY[chat.busy]}</p>}
         </div>
@@ -198,6 +201,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
             : "This PDF has no text, so it is probably a scan: Claude sees only the pages you ask about."}
         </p>
       )}
+      {chat.noVault && <p className="ask-gap small">Claude can’t use your notes. {chat.noVault}</p>}
       <form
         className="ask-form"
         onSubmit={(e) => {
@@ -318,7 +322,7 @@ function PassageQuote({ passage, page }: { passage: Passage; page: string }) {
 }
 
 /** (Memo: only the last one changes while an answer comes in.) */
-const Exchange = memo(function Exchange({ message, page }: { message: Message; page: string }) {
+const Exchange = memo(function Exchange({ message, page, onPermit }: { message: Message; page: string; onPermit: (id: string, allow: boolean) => void }) {
   return (
     <article className="ask-exchange" aria-label={`Question on page ${page}`}>
       <div className="ask-asked">
@@ -327,6 +331,10 @@ const Exchange = memo(function Exchange({ message, page }: { message: Message; p
         <p>{message.question}</p>
       </div>
       {message.answer && <NoteView text={message.answer} className="ask-answer" />}
+      {message.changes.map((c) => (
+        <AskWrite key={c.id} change={c} onPermit={(allow) => onPermit(c.id, allow)} />
+      ))}
+      {message.opened.length > 0 && message.state !== "answering" && <NoteView text={`Read: ${message.opened.join(", ")}`} className="ask-opened" />}
       {message.state === "stopped" && <p className="small muted">Stopped.</p>}
       {message.state === "failed" && <p className="ask-error">Couldn’t answer: {message.error}</p>}
     </article>

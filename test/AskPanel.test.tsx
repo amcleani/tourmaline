@@ -25,11 +25,15 @@ const on: AskSettings = { ...DEFAULT_ASK, on: true };
 
 let emit: (e: AskProcessEvent) => void;
 let sent: string[];
+let permits: string[];
 let asker: Asker;
 beforeEach(() => {
   sent = [];
+  permits = [];
   const processes: AskProcesses = {
-    start: async (_c, _o, onEvent) => void (emit = onEvent),
+    start: async (_c, _o, _v, onEvent) => void (emit = onEvent),
+    vaultRules: async () => null,
+    permit: async (_c, id, allow) => void permits.push(`${id} ${allow}`),
     send: async (_c, content) => void sent.push(content.map((c) => (c.type === "text" ? c.text : "[picture]")).join(" ")),
     interrupt: async () => {},
     close: async () => {},
@@ -113,6 +117,22 @@ describe("the Ask panel", () => {
     screen.getByText("Page").focus();
     again.rerender(panel());
     expect(document.activeElement).toBe(screen.getByText("Page"));
+  });
+
+  it("shows a change to a note, and makes it only when allowed", async () => {
+    render(panel());
+    fireEvent.change(box(), { target: { value: "Fix my note" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    act(() => emit({ type: "write", id: "7", path: "Inbox/bets.md", before: "One\nTwo", after: "One\n2" }));
+    const card = screen.getByRole("group", { name: "Change to Inbox/bets" });
+    expect(card.textContent).toContain("Removed: Two");
+    expect(card.textContent).toContain("Added: 2");
+    expect(permits).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(permits).toEqual(["7 true"]);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.getByText(/^Changed/)).toBeTruthy();
   });
 
   it("says what it sends before it is turned on, and when it isn't a plan that pays", () => {

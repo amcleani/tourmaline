@@ -61,6 +61,8 @@ export interface CommandContext {
   splitOpen: boolean;
   /** Ask is answering a question about the open paper. */
   askBusy: boolean;
+  /** Claude asks to change a note and waits for the reader. */
+  askWrite: boolean;
   /** There is a chat about the open paper. */
   hasChat: boolean;
   /** Annotations can be saved into the open file (desktop app, file on disk). */
@@ -98,6 +100,7 @@ export const IDLE_CONTEXT: CommandContext = {
   canGoForward: false,
   splitOpen: false,
   askBusy: false,
+  askWrite: false,
   hasChat: false,
   canSaveIntoPdf: false,
 };

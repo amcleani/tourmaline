@@ -1,5 +1,5 @@
 import type { AskContent, AskProcessEvent, AskProcesses } from "../platform/ask";
-import { INSTRUCTIONS, openingText, PAPER_BUDGET, questionText, readPaper, type Paper, type PageOfText, type Turn } from "./context";
+import { INSTRUCTIONS, vaultInstructions, openingText, PAPER_BUDGET, questionText, readPaper, type Paper, type PageOfText, type Turn } from "./context";
 import type { Passage } from "./passage";
 import { readLine, type Limit } from "./protocol";
 import type { AskSettings } from "./settings";
@@ -10,6 +10,17 @@ import type { AskSettings } from "./settings";
 // its place, or when the model changes; the next question then starts one with
 // the paper and the chat so far.
 
+/** A change to a note that Claude asked for. */
+export interface NoteChange {
+  id: string;
+  /** In the vault. */
+  path: string;
+  before: string | null;
+  after: string;
+  state: "asked" | "allowed" | "refused" | "cancelled" | "failed";
+  error: string | null;
+}
+
 export interface Message {
   id: number;
   question: string;
@@ -18,6 +29,9 @@ export interface Message {
   page: number;
   answer: string;
   state: "answering" | "done" | "stopped" | "failed";
+  changes: readonly NoteChange[];
+  /** Files of the vault it read for this, by name. */
+  opened: readonly string[];
   /** Why there is no answer, or no more of it. */
   error: string | null;
 }
@@ -25,12 +39,14 @@ export interface Message {
 export interface Chat {
   messages: readonly Message[];
   /** What is going on for the last message. */
-  busy: "reading" | "waiting" | "writing" | "retrying" | null;
+  busy: "reading" | "waiting" | "searching" | "asking" | "writing" | "retrying" | null;
   /** Something the reader should know about what Claude has of the paper. */
   gap: "part" | "no-text" | null;
+  /** Why Claude can't use the vault, if it can't. */
+  noVault: string | null;
 }
 
-export const EMPTY_CHAT: Chat = { messages: [], busy: null, gap: null };
+export const EMPTY_CHAT: Chat = { messages: [], busy: null, gap: null, noVault: null };
 
 /** Claude Code processes kept at once; each takes a few hundred MB. */
 const MAX_PROCESSES = 2;
@@ -47,6 +63,8 @@ const SCANNED = 40;
 interface Process {
   /** The model, the effort and the version of the paper it was started with. */
   settings: string;
+  /** The vault it may read. */
+  vault: string | null;
   /** Pages whose text, and whose picture, it has been sent. */
   sent: Set<number>;
   pictured: Set<number>;
@@ -116,16 +134,17 @@ export class Asker {
   }
 
   /** `about`: the passage the question is about; `page`: the one on screen. */
-  async ask(paper: string, source: Paper, page: number, question: string, settings: AskSettings, about: Passage | null = null): Promise<void> {
+  async ask(paper: string, source: Paper, page: number, question: string, settings: AskSettings & { vault?: string | null }, about: Passage | null = null): Promise<void> {
     if (this.chat(paper).busy || !question.trim()) return;
     const earlier: Turn[] = this.chat(paper)
       .messages.filter((m) => m.answer.trim())
-      .map((m) => ({ about: m.about, question: m.question, answer: m.answer }));
+      .map((m) => ({ about: m.about, question: m.question, answer: m.answer + m.changes.map((c) => (c.state === "allowed" ? `\n(You ${c.before === null ? "created" : "changed"} the note ${c.path}.)` : "")).join("") }));
     const id = this.nextId++;
-    const message: Message = { id, question: question.trim(), about, page, answer: "", state: "answering", error: null };
+    const message: Message = { id, question: question.trim(), about, page, answer: "", changes: [], opened: [], state: "answering", error: null };
+    const vault = settings.vault ?? null;
     this.update(paper, { messages: [...this.chat(paper).messages, message], busy: "reading" });
     try {
-      const wanted = [settings.model, settings.effort, source.version].join(" ");
+      const wanted = [settings.model, settings.effort, source.version, vault].join(" ");
       let process = this.processes.get(paper);
       if (process && process.settings !== wanted) {
         this.end(paper);
@@ -145,7 +164,7 @@ export class Asker {
         pages = read.pages;
         const empty = pages.filter((p) => p.text.trim().length < SCANNED).length;
         this.update(paper, { gap: empty > pages.length / 2 ? "no-text" : read.complete ? null : "part" });
-        process = { settings: wanted, sent: new Set(), pictured: new Set(), used: 0 };
+        process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), used: 0 };
         opening = `${openingText({ ...source, title }, read, earlier)}\n\n`;
         // Chats of the page before a reload, which nothing listens to any more.
         await (this.cleared ??= this.platform.closeAll()).catch((e) => {
@@ -201,9 +220,22 @@ export class Asker {
     this.trim(MAX_PROCESSES - 1);
     if (this.processes.size >= LIMIT) throw new Error("Claude is still answering about other papers. Wait for one of them, or stop it, then ask again.");
     this.processes.set(paper, process);
-    const options = { model: settings.model, effort: settings.effort, instructions: INSTRUCTIONS };
+    // A vault whose rules can't be read is left alone; the paper can still be asked about.
+    let instructions = INSTRUCTIONS;
+    let noVault: string | null = null;
+    if (process.vault !== null) {
+      try {
+        instructions += vaultInstructions(process.vault, (await this.platform.vaultRules()) ?? "");
+      } catch (e) {
+        noVault = e instanceof Error ? e.message : String(e);
+        process.vault = null;
+      }
+    }
+    if (this.processes.get(paper) !== process) return;
+    this.update(paper, { noVault });
+    const options = { model: settings.model, effort: settings.effort, instructions };
     await this.inTurn(paper, () =>
-      this.platform.start(paper, options, (event) => {
+      this.platform.start(paper, options, process.vault !== null, (event) => {
         // (Not from one that has been replaced.)
         if (this.processes.get(paper) === process) this.receive(paper, process, event);
       }),
@@ -232,6 +264,20 @@ export class Asker {
       if (busy) this.finish(paper, process.stopping ? "stopped" : "failed", process.stopping ? null : event.detail || "Claude Code ended unexpectedly");
       return;
     }
+    if (event.type === "writeCancelled") {
+      this.setChange(paper, event.id, { state: "cancelled" });
+      return;
+    }
+    if (event.type === "write") {
+      const { id, path, before, after } = event;
+      if (!busy || process.stopping) {
+        void this.platform.permit(paper, id, false, before).catch(() => {});
+        return;
+      }
+      const change: NoteChange = { id, path, before, after, state: "asked", error: null };
+      this.updateLast(paper, { changes: [...(this.last(paper)?.changes ?? []), change] }, { busy: "asking" });
+      return;
+    }
     const e = readLine(event.line);
     if (!e) return;
     if (e.kind === "limits") {
@@ -244,7 +290,11 @@ export class Asker {
     const answer = this.last(paper)?.answer ?? "";
     if (process.stopping && e.kind !== "done") return;
     if (e.kind === "text") this.updateLast(paper, { answer: answer + e.text }, { busy: "writing" }, true);
-    else if (e.kind === "break") {
+    else if (e.kind === "lookup") this.update(paper, { busy: "searching" });
+    else if (e.kind === "opened") {
+      const names = e.paths.map((p) => noteName(p, process.vault));
+      this.updateLast(paper, { opened: [...new Set([...(this.last(paper)?.opened ?? []), ...names])] }, {}, true);
+    } else if (e.kind === "break") {
       if (answer) this.updateLast(paper, { answer: `${answer.trimEnd()}\n\n` }, {}, true);
     } else if (e.kind === "retry") this.update(paper, { busy: "retrying" });
     else if (process.stopping) this.finish(paper, "stopped", null);
@@ -264,8 +314,33 @@ export class Asker {
       process.used = Date.now();
       process.idle = setTimeout(() => this.end(paper), IDLE_MS);
     }
-    this.updateLast(paper, { state, error }, { busy: null });
+    const changes = (this.last(paper)?.changes ?? []).map((c) => (c.state === "asked" ? { ...c, state: "cancelled" as const } : c));
+    this.updateLast(paper, { state, error, changes }, { busy: null });
     this.trim(MAX_PROCESSES);
+  }
+
+  private setChange(paper: string, id: string, patch: Partial<NoteChange>) {
+    const messages = this.chat(paper).messages.map((m) =>
+      m.changes.some((c) => c.id === id) ? { ...m, changes: m.changes.map((c) => (c.id === id ? { ...c, ...patch } : c)) } : m,
+    );
+    const { busy } = this.chat(paper);
+    const waiting = messages.at(-1)?.changes.some((c) => c.state === "asked");
+    this.update(paper, { messages, busy: busy === "asking" && !waiting ? "waiting" : busy });
+  }
+
+  /** The change waiting for the reader's say, if any (the first). */
+  asked(paper: string): NoteChange | null {
+    return this.last(paper)?.changes.find((c) => c.state === "asked") ?? null;
+  }
+
+  /** The reader allows a change Claude asked for, or doesn't. */
+  permit(paper: string, id: string, allow: boolean) {
+    const change = this.last(paper)?.changes.find((c) => c.id === id && c.state === "asked");
+    if (!change) return;
+    this.setChange(paper, id, { state: allow ? "allowed" : "refused" });
+    this.platform.permit(paper, id, allow, change.before).catch((e) => {
+      this.setChange(paper, id, { state: "failed", error: e instanceof Error ? e.message : String(e) });
+    });
   }
 
   /** Stops the answer being written; what there is of it stays. */
@@ -324,4 +399,13 @@ export class Asker {
     this.forget(paper);
     this.inTurn(paper, () => this.platform.close(paper)).catch((e) => console.error("Could not end Claude Code", e));
   }
+}
+
+/** A file as the answer's list names it: a note as a wikilink's target, anything else by its file name. */
+function noteName(path: string, vault: string | null): string {
+  const plain = path.replace(/\\/g, "/");
+  const root = vault?.replace(/\\/g, "/").replace(/\/$/, "");
+  const inside = root && plain.toLowerCase().startsWith(`${root.toLowerCase()}/`);
+  const name = plain.split("/").pop() ?? plain;
+  return inside && /\.md$/i.test(name) ? `[[${name.slice(0, -3)}]]` : name;
 }

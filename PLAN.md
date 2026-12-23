@@ -701,7 +701,12 @@ it where the export to the vault can see it.
   PDF could also ask, every write is shown in the panel first (the new note, or
   what changes) with Allow and Don't allow. Only `.md` files; never hidden
   folders, `database.bib`, Tourmaline's managed section or the frontmatter of
-  an existing note. Tested on `.dev-data/test-vault` only.
+  an existing note, except its `AI` property (the vault's rules ask for
+  `AI: true` where Claude wrote). Tested on `.dev-data/test-vault` only.
+- *Deny rules* are written `Read(//c/Users/...)`: with `//C:/...` Claude Code
+  2.1.332 takes the rule and never applies it. Hidden folders are denied too
+  (plugin settings can hold keys). A vault whose rules can't be read isn't
+  used. After an update of Claude Code: `cargo test real_claude -- --ignored`.
 - Opus with high effort unless the user chooses otherwise in the panel.
 - Off until turned on in the panel. The feature is called "Ask"; Anthropic's
   names are used only to say what it runs.

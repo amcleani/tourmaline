@@ -16,7 +16,7 @@ export const useAsker = () => useMemo(() => new Asker(askProcesses()), []);
 export function useAsk(asker: Asker, paper: string | null, showing: boolean) {
   const state = useSyncExternalStore(asker.subscribe, () => {
     const chat = paper ? asker.chat(paper) : null;
-    return chat?.busy ? "busy" : chat?.messages.length ? "idle" : "none";
+    return chat?.busy === "asking" ? "asking" : chat?.busy ? "busy" : chat?.messages.length ? "idle" : "none";
   });
 
   const [settings, setSettings] = useState<AskSettings | null>(null);
@@ -52,7 +52,7 @@ export function useAsk(asker: Asker, paper: string | null, showing: boolean) {
   }, [on, checks]);
 
   return {
-    /** The open paper's chat: being answered, idle, or none yet. */
+    /** The open paper's chat: being answered (or waiting for the reader to allow a change), idle, or none yet. */
     state,
     settings,
     change,

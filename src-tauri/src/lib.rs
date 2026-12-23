@@ -1,4 +1,5 @@
 mod annotations;
+mod ask_vault;
 mod assistant;
 mod db;
 mod documents;
@@ -647,11 +648,29 @@ async fn assistant_status(app: AppHandle) -> Result<assistant::Status> {
     blocking(app, |_, _| Ok(assistant::status())).await
 }
 
+/// The vault the user chose, as Claude may use it. (Never one the page names.)
+fn ask_vault(db: &Db) -> Result<Option<ask_vault::VaultAccess>> {
+    db.get_state("vault")?.filter(|v| !v.is_empty()).map(|v| ask_vault::VaultAccess::open(Path::new(&v))).transpose()
+}
+
+/// The rules the vault has for Claude (its CLAUDE.md), for the instructions; None without a vault.
 #[tauri::command]
-async fn assistant_start(app: AppHandle, chat: String, options: assistant::Options, events: Channel<assistant::Event>) -> Result<()> {
-    blocking(app, move |app, _| {
+async fn assistant_vault_rules(app: AppHandle) -> Result<Option<String>> {
+    blocking(app, |_, db| Ok(ask_vault(db)?.map(|v| v.rules))).await
+}
+
+/// The reader's answer to a change Claude asked for.
+#[tauri::command]
+async fn assistant_permit(app: AppHandle, chat: String, request: String, allow: bool, before: Option<String>) -> Result<()> {
+    blocking(app, move |app, _| app.state::<assistant::Chats>().permit(&chat, &request, allow, before.as_deref())).await
+}
+
+#[tauri::command]
+async fn assistant_start(app: AppHandle, chat: String, options: assistant::Options, vault: bool, events: Channel<assistant::Event>) -> Result<()> {
+    blocking(app, move |app, db| {
         let folder = app.state::<DataDir>().0.join("ask");
-        app.state::<assistant::Chats>().start(chat, &options, &folder, move |e| drop(events.send(e)))
+        let vault = if vault { ask_vault(db)? } else { None };
+        app.state::<assistant::Chats>().start(chat, &options, vault, &folder, move |e| drop(events.send(e)))
     })
     .await
 }
@@ -801,6 +820,8 @@ pub fn run() {
             locate_work,
             assistant_status,
             assistant_start,
+            assistant_vault_rules,
+            assistant_permit,
             assistant_send,
             assistant_interrupt,
             assistant_close

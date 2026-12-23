@@ -823,6 +823,18 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .ask-answer pre { overflow-x: auto; }
 .ask-answer table { display: block; overflow-x: auto; border-collapse: collapse; margin-bottom: 0.7em; overflow-wrap: normal; }
 .ask-answer :is(th, td) { padding: 3px 8px; border: 1px solid var(--border); text-align: left; }
+.ask-opened { margin-top: 6px; font-size: 0.85rem; color: var(--text-muted); }
+.ask-write { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: var(--radius); }
+.ask-write.done { border-color: var(--border); font-size: 0.9rem; }
+.ask-write.done summary { cursor: pointer; }
+.ask-write p { margin: 0 0 6px; }
+.ask-write-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ask-diff { max-height: 40vh; overflow: auto; padding: 4px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; }
+.ask-diff-line { display: flex; gap: 6px; padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-diff-line > :first-child { flex: none; width: 1ch; }
+.ask-diff-line.add { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ask-diff-line.remove { background: var(--danger-bg); color: var(--danger-text); }
+.ask-diff-line.gap { color: var(--text-muted); }
 .ask-error { margin: 0; padding: 6px 10px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger-text); }
 .ask-busy, .ask-gap { margin: 0; }
 .ask-gap { padding: 4px 14px; color: var(--text-muted); }

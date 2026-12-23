@@ -73,6 +73,8 @@ export interface AppActions {
   askExplain: () => void;
   askDefine: () => void;
   askSummarise: () => void;
+  allowChange: () => void;
+  refuseChange: () => void;
   stopAnswer: () => void;
   newChat: () => void;
   resetPanels: () => void;
@@ -416,6 +418,22 @@ export function appCommands(a: AppActions): Command[] {
       menu: { menu: "Ask", group: 2, order: 3 },
       when: (ctx) => ctx.hasDocument && !ctx.askBusy,
       run: a.askSummarise,
+    },
+    {
+      id: "ask.allow",
+      title: "Allow Claude's change to the note",
+      keywords: ["ask", "yes", "accept", "write", "vault"],
+      menu: { menu: "Ask", group: 3, order: 3 },
+      when: (ctx) => ctx.hasDocument && ctx.askWrite,
+      run: a.allowChange,
+    },
+    {
+      id: "ask.refuse",
+      title: "Don't allow Claude's change to the note",
+      keywords: ["ask", "no", "reject", "deny", "write", "vault"],
+      menu: { menu: "Ask", group: 3, order: 4 },
+      when: (ctx) => ctx.hasDocument && ctx.askWrite,
+      run: a.refuseChange,
     },
     {
       id: "ask.stop",

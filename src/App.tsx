@@ -951,7 +951,7 @@ export function App() {
       label: (page) => labels?.[page] ?? null,
     };
     setAskAbout(null);
-    void asker.ask(activeWork, paper, status?.page ?? 0, question, assistant.settings, about);
+    void asker.ask(activeWork, paper, status?.page ?? 0, question, { ...assistant.settings, vault }, about);
   };
   /** The selected text, else focus mode's step, as something to ask about. */
   const passageNow = async (): Promise<Passage | null> => {
@@ -1590,7 +1590,8 @@ export function App() {
       canGoBack: !!activeHistory?.back.length,
       canGoForward: !!activeHistory?.forward.length,
       splitOpen: split !== null,
-      askBusy: assistant.state === "busy",
+      askBusy: assistant.state === "busy" || assistant.state === "asking",
+      askWrite: assistant.state === "asking",
       hasChat: assistant.state !== "none",
       canSaveIntoPdf: isTauri() && !!activeTab?.path && !versionPending,
     };
@@ -1756,6 +1757,11 @@ export function App() {
       askWantsFocus.current = !showing && panel === "ask";
       setRightPanel(showing ? null : panel);
     };
+    const answerChange = (allow: boolean) => {
+      const work = latest.current.activeTab?.workId;
+      const change = work && asker.asked(work);
+      if (work && change) asker.permit(work, change.id, allow);
+    };
     const cycleTab = (direction: 1 | -1) => {
       const list = tabsRef.current;
       setActiveKey((current) => {
@@ -1877,6 +1883,8 @@ export function App() {
       askExplain: () => latest.current.askCommand("explain"),
       askDefine: () => latest.current.askCommand("define"),
       askSummarise: () => latest.current.askCommand("summarise"),
+      allowChange: () => answerChange(true),
+      refuseChange: () => answerChange(false),
       stopAnswer: () => {
         const work = latest.current.activeTab?.workId;
         if (work) asker.stop(work);

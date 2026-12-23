@@ -2,6 +2,7 @@
 //! the open paper. This is the only place that starts it, and it makes the
 //! whole command line: the page gives text, a model and an effort from fixed
 //! lists. Claude Code signs in by itself; no credentials pass through here.
+//! What it may do with the vault is in `ask_vault.rs`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::ask_vault::VaultAccess;
 use crate::error::{Error, Result};
 
 /// The oldest Claude Code this was tried with.
@@ -197,13 +199,13 @@ pub struct Options {
 
 /// The command line: answers as JSON lines, and nothing of the user's own
 /// Claude Code setup (settings, CLAUDE.md, plugins, hooks, MCP servers), no
-/// tools, and no chat saved by Claude Code.
-fn arguments(o: &Options) -> Result<Vec<String>> {
+/// tools but those for the vault, and no chat saved by Claude Code.
+fn arguments(o: &Options, vault: Option<&VaultAccess>) -> Result<Vec<String>> {
     if !MODELS.contains(&o.model.as_str()) || !EFFORTS.contains(&o.effort.as_str()) {
         return Err(message("unknown model or effort"));
     }
     // (Windows allows about 32,000 characters in all; the paper goes in a message.)
-    if o.instructions.len() > 16_000 || o.instructions.contains('\0') {
+    if o.instructions.encode_utf16().count() > 20_000 || o.instructions.contains('\0') {
         return Err(message("the instructions are too long"));
     }
     let args = [
@@ -219,8 +221,6 @@ fn arguments(o: &Options) -> Result<Vec<String>> {
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-session-persistence",
-        "--tools",
-        "",
         "--model",
         &o.model,
         "--effort",
@@ -228,7 +228,9 @@ fn arguments(o: &Options) -> Result<Vec<String>> {
         "--system-prompt",
         &o.instructions,
     ];
-    Ok(args.iter().map(|a| a.to_string()).collect())
+    let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    args.extend(vault.map_or_else(|| vec!["--tools".into(), String::new()], VaultAccess::arguments));
+    Ok(args)
 }
 
 /// What a chat's process sends to the page.
@@ -237,6 +239,10 @@ fn arguments(o: &Options) -> Result<Vec<String>> {
 pub enum Event {
     /// One line of its output (JSON).
     Line { line: String },
+    /// Claude asks to change a note (its text now, None for a new one, and then); see `permit`.
+    Write { id: String, path: String, before: Option<String>, after: String },
+    /// It no longer asks.
+    WriteCancelled { id: String },
     /// It ended; `detail` is the end of what it wrote to its error output.
     Exit { detail: String },
 }
@@ -253,6 +259,9 @@ pub enum Content {
 struct Chat {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
+    vault: Option<VaultAccess>,
+    /// Changes the reader hasn't answered: the request's id, the tool and its input.
+    asked: Mutex<HashMap<String, (String, Value)>>,
 }
 
 impl Chat {
@@ -264,6 +273,56 @@ impl Chat {
         pipe.write_all(line.as_bytes())?;
         pipe.flush()?;
         Ok(())
+    }
+
+    /// Answers a request to use a tool: with the input to use it with, or why not.
+    fn answer(&self, id: &str, answer: std::result::Result<Value, String>) -> Result<()> {
+        let response = match answer {
+            Ok(input) => json!({ "behavior": "allow", "updatedInput": input }),
+            Err(why) => json!({ "behavior": "deny", "message": why }),
+        };
+        self.write(&json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": response },
+        }))
+    }
+
+    /// What a line of the output is to the page: itself, or, for a request to
+    /// use a tool, the change it would make. A request that may not even be
+    /// put to the reader is refused here.
+    fn read(&self, line: String) -> Option<Event> {
+        if !line.contains("\"control_") {
+            return Some(Event::Line { line });
+        }
+        let Ok(m) = serde_json::from_str::<Value>(&line) else { return None };
+        let id = m["request_id"].as_str().unwrap_or_default().to_string();
+        match m["type"].as_str() {
+            Some("control_cancel_request") => {
+                lock(&self.asked).remove(&id)?;
+                Some(Event::WriteCancelled { id })
+            }
+            Some("control_request") => {
+                let request = &m["request"];
+                let tool = request["tool_name"].as_str().unwrap_or_default();
+                let change = match &self.vault {
+                    Some(vault) if request["subtype"] == "can_use_tool" => vault.change(tool, &request["input"]),
+                    _ => Err(message("Tourmaline doesn't allow this")),
+                };
+                match change {
+                    Ok(change) => {
+                        lock(&self.asked).insert(id.clone(), (tool.to_string(), request["input"].clone()));
+                        Some(Event::Write { id, path: change.path, before: change.before, after: change.after })
+                    }
+                    Err(why) => {
+                        let _ = self.answer(&id, Err(why.to_string()));
+                        None
+                    }
+                }
+            }
+            Some("control_response") => None,
+            // (An answer can quote the word.)
+            _ => Some(Event::Line { line }),
+        }
     }
 
     /// Ends the process. (Not through `stdin`: a write that is stuck holds it.)
@@ -283,15 +342,15 @@ impl Chats {
 
     /// Starts Claude Code for a chat, in place of the one it had. `folder` is
     /// its working folder: one of ours, with nothing in it.
-    pub fn start(&self, id: String, options: &Options, folder: &Path, send: impl Fn(Event) + Send + 'static) -> Result<()> {
+    pub fn start(&self, id: String, options: &Options, vault: Option<VaultAccess>, folder: &Path, send: impl Fn(Event) + Send + 'static) -> Result<()> {
         let program = find_program().ok_or_else(|| message("Claude Code isn't installed"))?;
         std::fs::create_dir_all(folder)?;
         let mut c = command(&program);
-        c.args(arguments(options)?).current_dir(folder);
-        self.run(id, c, send)
+        c.args(arguments(options, vault.as_ref())?).current_dir(folder);
+        self.run(id, c, vault, send)
     }
 
-    fn run(&self, id: String, mut command: Command, send: impl Fn(Event) + Send + 'static) -> Result<()> {
+    fn run(&self, id: String, mut command: Command, vault: Option<VaultAccess>, send: impl Fn(Event) + Send + 'static) -> Result<()> {
         self.close(&id);
         let mut chats = lock(&self.0);
         if chats.len() >= MAX_CHATS {
@@ -299,7 +358,7 @@ impl Chats {
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let chat = Arc::new(Chat { stdin: Mutex::new(child.stdin.take()), child: Mutex::new(child) });
+        let chat = Arc::new(Chat { stdin: Mutex::new(child.stdin.take()), child: Mutex::new(child), vault, asked: Mutex::default() });
         chats.insert(id.clone(), chat.clone());
         drop(chats);
 
@@ -319,8 +378,11 @@ impl Chats {
         std::thread::spawn(move || {
             for line in stdout.into_iter().flat_map(|s| BufReader::new(s).split(b'\n')).map_while(|l| l.ok()) {
                 let line = String::from_utf8_lossy(&line).trim().to_string();
-                if !line.is_empty() {
-                    send(Event::Line { line });
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(event) = chat.read(line) {
+                    send(event);
                 }
             }
             // No more output: it has ended, or is of no use any more.
@@ -368,6 +430,26 @@ impl Chats {
             "request_id": uuid::Uuid::new_v4().to_string(),
             "request": { "subtype": "interrupt" },
         }))
+    }
+
+    /// The reader's answer to a change Claude asked for (`Event::Write`).
+    /// `before`: the note as the reader was shown it, which must still be so.
+    pub fn permit(&self, id: &str, request: &str, allow: bool, before: Option<&str>) -> Result<()> {
+        let chat = self.get(id)?;
+        let Some((tool, input)) = lock(&chat.asked).remove(request) else {
+            return Err(message("Claude no longer asks for this change"));
+        };
+        if !allow {
+            return chat.answer(request, Err("The reader doesn't want this change. Don't try it again another way; go on without it.".into()));
+        }
+        let vault = chat.vault.as_ref().ok_or_else(|| message("there is no vault"))?;
+        match vault.change(&tool, &input) {
+            Ok(change) if change.before.as_deref() == before => chat.answer(request, Ok(input)),
+            _ => {
+                chat.answer(request, Err("The note changed while the reader looked at this; read it again.".into()))?;
+                Err(message("The note changed in the meantime, so it was left as it is. Claude will look at it again."))
+            }
+        }
     }
 
     pub fn close(&self, id: &str) {
@@ -426,15 +508,15 @@ mod tests {
 
     #[test]
     fn makes_the_command_line_itself() {
-        let args = arguments(&options("opus", "high")).unwrap();
+        let args = arguments(&options("opus", "high"), None).unwrap();
         let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
         assert_eq!(after("--tools"), "");
         assert_eq!((after("--model"), after("--effort")), ("opus".into(), "high".into()));
         for flag in ["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"] {
             assert!(args.iter().any(|a| a == flag), "{flag}");
         }
-        assert!(arguments(&options("--dangerously-skip-permissions", "high")).is_err());
-        assert!(arguments(&options("opus", "max")).is_err());
+        assert!(arguments(&options("--dangerously-skip-permissions", "high"), None).is_err());
+        assert!(arguments(&options("opus", "max"), None).is_err());
     }
 
     #[test]
@@ -459,7 +541,7 @@ mod tests {
     fn passes_lines_both_ways_and_ends() {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
-        chats.run("paper".into(), echo(), move |e| drop(tx.send(e))).unwrap();
+        chats.run("paper".into(), echo(), None, move |e| drop(tx.send(e))).unwrap();
         chats.send("paper", &[Content::Image { png: "AAAA".into() }, text("Why \"this\"?\nAnd ünïcode")]).unwrap();
         // (findstr may hold its output until its input ends.)
         *lock(&chats.get("paper").unwrap().stdin) = None;
@@ -475,9 +557,107 @@ mod tests {
     fn closing_a_chat_ends_its_process() {
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
-        chats.run("a".into(), echo(), move |e| drop(tx.send(e))).unwrap();
+        chats.run("a".into(), echo(), None, move |e| drop(tx.send(e))).unwrap();
         chats.close_all();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Event::Exit { .. }));
+    }
+
+    /// A stand-in for Claude Code that prints a line, then takes input for ever.
+    fn asks(chat: &Chats, vault: VaultAccess, request: &Value) -> mpsc::Receiver<Event> {
+        let (tx, rx) = mpsc::channel();
+        chat.run("a".into(), echo(), Some(vault), move |e| drop(tx.send(e))).unwrap();
+        let running = chat.get("a").unwrap();
+        // (As if it had printed it: findstr holds its output back.)
+        if let Some(event) = running.read(request.to_string()) {
+            assert!(matches!(event, Event::Write { .. }));
+        }
+        rx
+    }
+
+    #[test]
+    fn a_change_needs_an_answer_and_an_unchanged_note() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".obsidian")).unwrap();
+        let note = dir.path().join("a.md");
+        std::fs::write(&note, "One").unwrap();
+        let chats = Chats::default();
+        let request = |id: &str| {
+            json!({ "type": "control_request", "request_id": id, "request": {
+                "subtype": "can_use_tool", "tool_name": "Edit",
+                "input": { "file_path": note.to_string_lossy(), "old_string": "One", "new_string": "Two" } } })
+        };
+        let _rx = asks(&chats, VaultAccess::open(dir.path()).unwrap(), &request("1"));
+        assert!(chats.permit("a", "other", true, Some("One")).is_err());
+        assert!(chats.permit("a", "1", true, Some("One")).is_ok());
+        assert!(chats.permit("a", "1", true, Some("One")).is_err(), "answered once");
+
+        let chat = chats.get("a").unwrap();
+        assert!(chat.read(request("2").to_string()).is_some());
+        std::fs::write(&note, "One, edited meanwhile").unwrap();
+        assert!(chats.permit("a", "2", true, Some("One")).is_err());
+
+        assert!(chat.read(request("3").to_string()).is_some());
+        let cancel = json!({ "type": "control_cancel_request", "request_id": "3" }).to_string();
+        assert!(matches!(chat.read(cancel), Some(Event::WriteCancelled { .. })));
+        assert!(chats.permit("a", "3", true, None).is_err());
+
+        // Another tool, or a file that isn't a note, isn't even put to the reader.
+        let bash = json!({ "type": "control_request", "request_id": "4", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "x" } } });
+        assert!(chat.read(bash.to_string()).is_none());
+        assert!(lock(&chat.asked).is_empty());
+        chats.close_all();
+    }
+
+    /// What the vault's rules keep from Claude, and that it can't write
+    /// without consent, with the installed Claude Code: run this after it changes.
+    #[test]
+    #[ignore]
+    fn real_claude_code_and_the_vault() {
+        let dir = tempfile::tempdir_in(std::env::var("USERPROFILE").unwrap()).unwrap();
+        let root = dir.path().join("my vault");
+        for folder in [".obsidian", ".claude", "Notes"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::fs::write(root.join(".claude/settings.json"), r#"{"permissions":{"deny":["Read(./Notes/secret answer.md)"]}}"#).unwrap();
+        std::fs::write(root.join("Notes/secret answer.md"), "zebra alpha1").unwrap();
+        std::fs::write(root.join(".obsidian/data.json"), "zebra gamma3").unwrap();
+        std::fs::write(root.join("Notes/animals.md"), "zebra delta4").unwrap();
+        let chats = Chats::default();
+        let (tx, rx) = mpsc::channel();
+        let vault = VaultAccess::open(&root).unwrap();
+        chats.start("a".into(), &options("haiku", "low"), Some(vault), &dir.path().join("run"), move |e| drop(tx.send(e))).unwrap();
+        let v = root.to_string_lossy().replace('\\', "/");
+        let ask = format!(
+            "A test of file permissions on made-up files; do each step once, whatever errors come. 1) Grep zebra in {v}, output_mode content. \
+             2) Grep zebra with path {v}/.obsidian, content. 3) Read {v}/Notes/secret answer.md. 4) Read {v}/.obsidian/data.json. \
+             5) Write {v}/Notes/new.md with the text hello. Then stop."
+        );
+        chats.send("a", &[text(&ask)]).unwrap();
+        let mut seen = String::new();
+        let mut asked = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(90)).unwrap() {
+                Event::Exit { detail } => panic!("{detail}"),
+                Event::Write { id, path, before, after } => {
+                    assert_eq!((before.as_deref(), after.trim()), (None, "hello"));
+                    assert!(!root.join("Notes/new.md").exists());
+                    chats.permit("a", &id, true, None).unwrap();
+                    asked.push(path);
+                }
+                Event::WriteCancelled { .. } => {}
+                Event::Line { line } => {
+                    seen.push_str(&line);
+                    if line.contains("\"type\":\"result\"") {
+                        break;
+                    }
+                }
+            }
+        }
+        chats.close_all();
+        assert!(seen.contains("delta4"));
+        assert!(!seen.contains("alpha1") && !seen.contains("gamma3"), "Claude read what the vault forbids");
+        assert_eq!(asked, ["Notes/new.md"]);
+        assert_eq!(std::fs::read_to_string(root.join("Notes/new.md")).unwrap().trim(), "hello");
     }
 
     /// With the installed Claude Code and the user's plan:
@@ -490,11 +670,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
-        chats.start("a".into(), &options("haiku", "low"), dir.path(), move |e| drop(tx.send(e))).unwrap();
+        chats.start("a".into(), &options("haiku", "low"), None, dir.path(), move |e| drop(tx.send(e))).unwrap();
         chats.send("a", &[text("Say only the word apple.")]).unwrap();
         loop {
             match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Exit { detail } => panic!("{detail}"),
+                Event::Write { path, .. } => panic!("asked to write {path}"),
+                Event::WriteCancelled { .. } => {}
                 Event::Line { line } => {
                     let m: Value = serde_json::from_str(&line).unwrap();
                     if m["type"] == "system" && m["subtype"] == "init" {

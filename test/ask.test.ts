@@ -1,10 +1,11 @@
 import { Asker } from "../src/ask/asker";
 import { openingText, questionText, readPaper, type Paper } from "../src/ask/context";
 import { readyQuestion, type Passage } from "../src/ask/passage";
+import { diffLines } from "../src/ask/diff";
 import { readLine } from "../src/ask/protocol";
 import { decodeAskSettings, DEFAULT_ASK } from "../src/ask/settings";
 import { clampPanel, decodeWidths, DEFAULT_WIDTHS } from "../src/app/panels";
-import type { AskContent, AskProcesses, AskProcessEvent } from "../src/platform/ask";
+import type { AskContent, AskOptions, AskProcesses, AskProcessEvent } from "../src/platform/ask";
 
 const delta = (text: string) => JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
 const result = (text: string) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text });
@@ -74,7 +75,17 @@ class Fake implements AskProcesses {
   sent: string[] = [];
   answersStop = true;
   startError: string | null = null;
-  start = async (chat: string, o: { model: string }, onEvent: (e: AskProcessEvent) => void) => {
+  instructions = "";
+  vaults: boolean[] = [];
+  rules: () => Promise<string | null> = async () => "Skip private notes.";
+  vaultRules = () => this.rules();
+  permit = async (_: string, id: string, allow: boolean, before: string | null) => {
+    this.calls.push(`permit ${id} ${allow}`);
+    if (before === "stale") throw new Error("The note changed");
+  };
+  start = async (chat: string, o: AskOptions, vault: boolean, onEvent: (e: AskProcessEvent) => void) => {
+    this.instructions = o.instructions;
+    this.vaults.push(vault);
     this.calls.push(`start ${chat} ${o.model}`);
     if (this.startError) throw new Error(this.startError);
     this.events.set(chat, onEvent);
@@ -321,6 +332,89 @@ describe("chats", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the vault", () => {
+  const settings = { ...DEFAULT_ASK, on: true, vault: "C:\\Users\\me\\Vault" };
+  const p = paper(["one".repeat(30)]);
+  let fake: Fake;
+  let asker: Asker;
+  beforeEach(async () => {
+    fake = new Fake();
+    asker = new Asker(fake);
+  });
+  const read = (path: string) =>
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: path } }] } });
+  const lookup = JSON.stringify({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Grep" } } });
+
+  it("is read by its own rules, and the notes read are named", async () => {
+    await asker.ask("a", p, 0, "What did I write?", settings);
+    expect(fake.vaults).toEqual([true]);
+    expect(fake.instructions).toContain("the folder C:/Users/me/Vault");
+    expect(fake.instructions).toContain("<vault_rules>\nSkip private notes.\n</vault_rules>");
+    fake.line("a", lookup);
+    expect(asker.chat("a").busy).toBe("searching");
+    fake.line("a", read("c:/users/me/vault/Notes/Bets.md"));
+    fake.line("a", read("C:\\Users\\me\\Vault\\Library\\Lee2020.pdf"));
+    fake.line("a", read("C:/Users/me/Vault/Notes/Bets.md"));
+    fake.line("a", result("In [[Bets]]."));
+    expect(asker.chat("a").messages[0]).toMatchObject({ opened: ["[[Bets]]", "Lee2020.pdf"], answer: "In [[Bets]]." });
+  });
+
+  it("is left alone when its rules can't be read, and without a vault", async () => {
+    fake.rules = () => Promise.reject(new Error("settings.json can't be read"));
+    await asker.ask("a", p, 0, "What?", settings);
+    expect(fake.vaults).toEqual([false]);
+    expect(fake.instructions).not.toContain("vault");
+    expect(asker.chat("a")).toMatchObject({ busy: "waiting", noVault: "settings.json can't be read" });
+    await asker.ask("b", p, 0, "What?", { ...settings, vault: null });
+    expect(fake.vaults).toEqual([false, false]);
+  });
+
+  const write = (id: string, before: string | null = "One") => fake.events.get("a")!({ type: "write", id, path: "x.md", before, after: "Two" });
+
+  it("is changed only when the reader allows it", async () => {
+    await asker.ask("a", p, 0, "Change it", settings);
+    write("1");
+    write("2", null);
+    expect(asker.chat("a").busy).toBe("asking");
+    expect(asker.asked("a")?.id).toBe("1");
+    asker.permit("a", "1", false);
+    asker.permit("a", "1", true);
+    expect(asker.chat("a").busy).toBe("asking");
+    asker.permit("a", "2", true);
+    expect(asker.chat("a").busy).toBe("waiting");
+    expect(fake.calls.filter((c) => c.startsWith("permit"))).toEqual(["permit 1 false", "permit 2 true"]);
+    fake.line("a", result("Done."));
+    // The chat that goes on in another process knows of it.
+    await asker.ask("a", p, 0, "And?", { ...settings, model: "haiku" });
+    expect(fake.sent[1]).toContain("You: Done.\n(You created the note x.md.)");
+  });
+
+  it("isn't changed after a stop, a withdrawal, or an edit meanwhile", async () => {
+    await asker.ask("a", p, 0, "Change it", settings);
+    write("1");
+    fake.events.get("a")!({ type: "writeCancelled", id: "1" });
+    write("2", "stale");
+    asker.permit("a", "2", true);
+    await vi.waitFor(() => expect(asker.chat("a").messages[0].changes[1]).toMatchObject({ state: "failed", error: "The note changed" }));
+    write("3");
+    asker.stop("a");
+    expect(asker.chat("a").messages[0].changes.map((c) => c.state)).toEqual(["cancelled", "failed", "cancelled"]);
+    // One that still comes is refused.
+    write("4");
+    expect(fake.calls.at(-1)).toBe("permit 4 false");
+  });
+
+  it("has its changes shown line by line", () => {
+    const show = (a: string | null, b: string) => diffLines(a, b).map((l) => ({ same: " ", add: "+", remove: "-", gap: "…" })[l.kind] + l.text);
+    expect(show("1\n2\n3\n4\n5\n6\n7", "1\n2\n3\n4\nfive\n6\n7\n8")).toEqual(["…", " 3", " 4", "-5", "+five", " 6", " 7", "+8"]);
+    expect(show(null, "a\nb")).toEqual(["+a", "+b"]);
+    expect(show("a", "a")).toEqual(["…"]);
+    expect(show("a\nb\nc", "a\nc")).toEqual([" a", "-b", " c"]);
+    const long = Array.from({ length: 3000 }, (_, i) => `x${i}`);
+    expect(diffLines(long.join("\n"), long.map((l) => `${l}!`).join("\n"))).toHaveLength(6000);
   });
 });
 
