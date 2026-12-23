@@ -33,6 +33,8 @@ interface Props {
   /** Goes to a page, or to a quotation on it. */
   onFollow: (page: number, quote: QuotePlace | null) => void;
   onCopy: (message: Message) => void;
+  /** Whether a question was asked about the version of the file that is open. */
+  isOpen: (message: Message) => boolean;
   /** Whether an answer can be saved as a note on what its question was about. */
   canSave: (message: Message) => boolean;
   onSave: (message: Message) => void;
@@ -128,7 +130,7 @@ function Problem({ status }: { status: AskStatus }) {
 
 const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", searching: "Looking it up…", asking: "Waiting for you to allow a change to a note.", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
-function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, pageCount, paperText, onFollow, onCopy, canSave, onSave, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
+function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, pageCount, paperText, onFollow, onCopy, isOpen, canSave, onSave, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
   useSyncExternalStore(asker.subscribe, asker.getVersion);
   const chat = asker.chat(paper);
   const id = useId();
@@ -196,7 +198,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
         <div ref={content}>
         {count === 0 && <p className="muted">Ask anything about this paper. Claude has read it and knows which page you are on.</p>}
         {chat.messages.map((m) => (
-          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} label={pageLabel} pageCount={pageCount} paperText={paperText} onFollow={onFollow} onCopy={onCopy} onSave={canSave(m) ? onSave : null} onPermit={permit} />
+          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} label={pageLabel} pageCount={pageCount} paperText={isOpen(m) ? paperText : null} onFollow={onFollow} onCopy={onCopy} onSave={canSave(m) ? onSave : null} onPermit={permit} />
         ))}
         {chat.busy && chat.busy !== "writing" && <p className="ask-busy muted">{BUSY[chat.busy]}</p>}
         </div>
@@ -337,7 +339,8 @@ interface ExchangeProps {
   page: string;
   label: (page: number) => string;
   pageCount: number;
-  paperText: Props["paperText"];
+  /** Null if another version is open: its text needn't be the same. */
+  paperText: Props["paperText"] | null;
   onFollow: Props["onFollow"];
   onCopy: (message: Message) => void;
   onSave: ((message: Message) => void) | null;
@@ -379,12 +382,10 @@ const NO_QUOTES: Quotes = new Map();
 
 /** An answer, its page numbers and quotations links to the paper. */
 const Answer = memo(function Answer({ message, label, pageCount, paperText, onFollow }: Pick<ExchangeProps, "message" | "label" | "pageCount" | "paperText" | "onFollow">) {
-  const { answer, state, question, about, opened } = message;
+  const { answer, state, question, about, notes } = message;
   const [quotes, setQuotes] = useState(NO_QUOTES);
-  // Notes were read for it: words not in the paper may well be from them.
-  const notesRead = opened.some((o) => o.startsWith("[["));
   useEffect(() => {
-    if (state === "answering") return;
+    if (state === "answering" || !paperText) return;
     let current = true;
     const wanted = quotesIn(answer);
     if (wanted.length === 0) return;
@@ -396,7 +397,8 @@ const Answer = memo(function Answer({ message, label, pageCount, paperText, onFo
         const found = new Map<string, QuotePlace | null>();
         for (const q of wanted) {
           const place = text.find(q, near);
-          if (place || (!notesRead && !asked.includes(q))) found.set(q, place);
+          // (Words that aren't in the paper may be the reader's, or from their notes.)
+          if (place || (!notes && !asked.includes(q))) found.set(q, place);
         }
         setQuotes(found);
       })
@@ -404,7 +406,7 @@ const Answer = memo(function Answer({ message, label, pageCount, paperText, onFo
     return () => {
       current = false;
     };
-  }, [answer, state, question, about, notesRead, paperText]);
+  }, [answer, state, question, about, notes, paperText]);
   // (`label` is made anew with every render of the app; what it says changes only with the paper.)
   const labels = useRef(label);
   labels.current = label;

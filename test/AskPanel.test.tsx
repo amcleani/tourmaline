@@ -70,6 +70,7 @@ const panel = (props: { status?: AskStatus | null; settings?: AskSettings } = {}
       paperText={async () => new PaperText([{ text: "every credence is a bet on the truth ".repeat(20) }, { text: "so it is said" }])}
       onFollow={onFollow}
       onCopy={onCopy}
+      isOpen={() => true}
       canSave={() => false}
       onSave={() => {}}
       onForgetAbout={() => {}}
@@ -164,10 +165,8 @@ describe("the Ask panel", () => {
     // The second click of a double click on the card before this one.
     fireEvent.click(screen.getByRole("button", { name: "Allow" }));
     expect(permits).toEqual([]);
-    const now = performance.now();
-    const clock = vi.spyOn(performance, "now").mockReturnValue(now + 1000);
+    await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Allow" }).disabled).toBe(false), { timeout: 3000 });
     fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-    clock.mockRestore();
     expect(permits).toEqual(["7 true"]);
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.getByText(/^Changed/)).toBeTruthy();

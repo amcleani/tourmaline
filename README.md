@@ -21,6 +21,21 @@ rights.
   a day; this can be turned off), or on request with **Help › Check for
   updates**. Your work is saved before an update installs.
 
+## Asking about a paper
+
+The **Ask** panel (Ctrl+Shift+Q) answers questions about the paper you are
+reading: the page on screen, or a passage you select and press **Q** on. Page
+numbers and quotations in an answer lead to their place in the paper, and a
+quotation that isn't in the paper is marked.
+
+It uses [Claude Code](https://claude.com/claude-code) as installed and signed in
+on your own computer, so questions count towards your own Claude plan. It is
+off until you turn it on. When you ask, the paper's text and your question go
+to Anthropic; nothing is sent before that. If you chose an Obsidian vault,
+Claude can also read your notes, except hidden folders and what the vault's
+`.claude/settings.json` denies. It changes a note only after showing you the
+change and you allowing it.
+
 ## Obsidian plugin
 
 Tourmaline also comes as a plugin for Obsidian on the desktop. It opens PDFs,

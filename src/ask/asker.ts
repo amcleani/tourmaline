@@ -1,5 +1,5 @@
 import type { AskContent, AskProcessEvent, AskProcesses, Picture } from "../platform/ask";
-import { BOOK_BUDGET, bookPages, INSTRUCTIONS, openingText, PAPER_BUDGET, questionText, readPaper, vaultInstructions, type Extent, type Paper, type PageOfText, type Turn } from "./context";
+import { BOOK_BUDGET, bookPages, INSTRUCTIONS, openingText, ownText, PAPER_BUDGET, questionText, readPaper, vaultInstructions, type Extent, type Paper, type PageOfText, type Turn } from "./context";
 import { decodeChat, encodeChat } from "./chatStore";
 import type { Passage } from "./passage";
 import { readLine, type Limit } from "./protocol";
@@ -37,6 +37,8 @@ export interface Message {
   answer: string;
   state: "answering" | "done" | "stopped" | "failed";
   changes: readonly NoteChange[];
+  /** It looked into the reader's notes for this. */
+  notes: boolean;
   /** Files of the vault it read for this, by name. */
   opened: readonly string[];
   /** Why there is no answer, or no more of it. */
@@ -113,6 +115,8 @@ export class Asker {
   ) {}
 
   private opened = new Map<string, Promise<void>>();
+  /** Papers whose stored chat couldn't be read. */
+  private unread = new Set<string>();
   /** Brings back a paper's chat from an earlier session, once. */
   open(paper: string): Promise<void> {
     if (!this.keeper) return Promise.resolve();
@@ -125,7 +129,13 @@ export class Asker {
           // (A chat that came here in the meantime, with `move`, stays.)
           if (messages.length > 0 && this.chat(paper).messages.length === 0) this.update(paper, { messages });
         })
-        .catch((e) => console.error("Could not load the chat about this paper", e));
+        .then(() => void this.unread.delete(paper))
+        .catch((e) => {
+          console.error("Could not load the chat about this paper", e);
+          // Tried again next time; until then what is stored isn't written over.
+          this.unread.add(paper);
+          this.opened.delete(paper);
+        });
       this.opened.set(paper, opening);
     }
     return opening;
@@ -134,7 +144,7 @@ export class Asker {
   private saving: Promise<unknown> = Promise.resolve();
   private keep(paper: string) {
     const { keeper } = this;
-    if (!keeper) return;
+    if (!keeper || this.unread.has(paper)) return;
     const chat = encodeChat(this.chat(paper));
     // One after the other, so that the last one stays.
     this.saving = this.saving.then(() => keeper.save(paper, chat)).catch((e) => console.error("Could not save the chat about this paper", e));
@@ -197,7 +207,7 @@ export class Asker {
       .messages.filter((m) => m.answer.trim() || m.changes.some((c) => c.state === "allowed"))
       .map((m) => ({ about: m.about, question: m.question, answer: m.answer + m.changes.map((c) => (c.state === "allowed" ? `\n(You ${c.before === null ? "created" : "changed"} the note ${c.path}.)` : "")).join("") }));
     const id = this.nextId++;
-    const message: Message = { id, question: question.trim(), about, page, version: source.version, answer: "", changes: [], opened: [], state: "answering", error: null };
+    const message: Message = { id, question: question.trim(), about, page, version: source.version, answer: "", changes: [], notes: false, opened: [], state: "answering", error: null };
     const vault = settings.vault ?? null;
     this.update(paper, { messages: [...this.chat(paper).messages, message], busy: "reading" });
     try {
@@ -209,7 +219,7 @@ export class Asker {
       }
       // What the question is about is what Claude must have, wherever the reader is by now.
       const at = about?.page ?? page;
-      let opening = "";
+      let title: string | null = null;
       let pages: PageOfText[];
       if (process) {
         clearTimeout(process.idle);
@@ -217,13 +227,11 @@ export class Asker {
         if (!this.answering(paper, id)) return;
       } else {
         const read = await this.read(source, at, () => this.answering(paper, id));
-        const title = await source.title();
+        title = await source.title();
         if (!read || !this.answering(paper, id)) return;
         const { extent } = read;
         pages = read.pages;
-        this.update(paper, { gap: extent.kind === "part" ? "part" : extent.kind === "scan" && !extent.all ? "scan" : null });
         process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), extent, opening: new Map(), used: 0 };
-        opening = `${openingText({ ...source, title }, pages, extent, earlier)}\n\n`;
         // Chats of the page before a reload, which nothing listens to any more.
         await (this.cleared ??= this.platform.closeAll()).catch((e) => {
           this.cleared = null;
@@ -235,7 +243,15 @@ export class Asker {
       }
       const pictures = await this.pictures(process, source, at, about, () => this.answering(paper, id));
       if (!this.answering(paper, id)) return;
-      const asked = { at: page, about, pages: opening ? [] : pages, pictured: pictures.pages };
+      let opening = "";
+      if (title !== null) {
+        // (Not every page of a scan may have been drawn, or had room.)
+        if (process.extent.kind === "scan") process.extent = { kind: "scan", all: pictures.pages.length === source.pageCount };
+        const { extent } = process;
+        this.update(paper, { gap: extent.kind === "part" ? "part" : extent.kind === "scan" && !extent.all ? "scan" : null });
+        opening = `${openingText({ ...source, title }, pages, extent, earlier)}\n\n`;
+      }
+      const asked = { at: page, about, pages: title === null ? pages : [], pictured: pictures.pages };
       const text = opening + questionText(message.question, asked, source.label);
       // It may have ended by itself in the meantime.
       if (this.processes.get(paper) !== process) throw new Error("Claude Code ended unexpectedly");
@@ -255,7 +271,7 @@ export class Asker {
   private async read(source: Paper, at: number, wanted: () => boolean): Promise<{ pages: PageOfText[]; extent: Extent } | null> {
     const read = await readPaper(source, at, this.budget, wanted);
     if (!read) return null;
-    const empty = read.pages.filter((p) => p.text.trim().length < SCANNED).length;
+    const empty = ownText(read.pages.map((p) => p.text)).filter((t) => t.trim().length < SCANNED).length;
     if (empty > read.pages.length / 2) return { pages: read.pages, extent: { kind: "scan", all: source.pageCount <= WHOLE_SCAN } };
     if (read.complete) return { pages: read.pages, extent: { kind: "whole" } };
     try {
@@ -304,7 +320,7 @@ export class Asker {
     for (const index of pages) {
       if (!wanted() || size > MAX_PICTURES) break;
       try {
-        const picture = await source.picture(index);
+        const picture = await source.picture(index, undefined, pages.length > 5);
         size += picture.data.length;
         drawn.set(index, picture);
       } catch (e) {
@@ -398,7 +414,10 @@ export class Asker {
     const now = (busy: Chat["busy"]) => ({ busy: this.asked(paper) ? "asking" : busy }) as const;
     if (e.kind === "text") this.updateLast(paper, { answer: answer + e.text }, now("writing"), true);
     else if (e.kind === "lookup") this.update(paper, now("searching"));
-    else if (e.kind === "opening") for (const f of e.files) process.opening.set(f.tool, noteName(f.path, process.vault));
+    else if (e.kind === "opening") {
+      for (const f of e.files) if (!f.search) process.opening.set(f.tool, noteName(f.path, process.vault));
+      if (e.files.some((f) => isInside(f.path, process.vault)) && !this.last(paper)?.notes) this.updateLast(paper, { notes: true }, {}, true);
+    }
     else if (e.kind === "results") {
       for (const { tool, error } of e.results) {
         const name = process.opening.get(tool);
@@ -482,24 +501,22 @@ export class Asker {
 
   /**
    * The paper is now known by another id (it was linked to an entry that had
-   * one): its chat goes along, unless that id has a chat of its own.
+   * one): its chat goes along, before the one that id may have.
    */
   move(from: string, to: string) {
-    const chat = this.chats.get(from);
-    if (from === to || !chat) return;
+    if (from === to) return;
     this.stop(from);
     this.end(from);
     // (A stop that was still waiting for its answer.)
     if (this.chat(from).busy) this.finish(from, "stopped", null);
-    const moved = this.chat(from);
-    this.chats.delete(from);
-    this.keep(from);
-    this.changed();
-    // That id's own chat may still have to be read.
-    void this.open(to).then(() => {
-      if (this.chat(to).messages.length > 0) return;
-      this.chats.set(to, moved);
+    // (Either may still have to be read.)
+    void Promise.all([this.open(from), this.open(to)]).then(() => {
+      const moved = this.chat(from).messages;
+      if (moved.length === 0) return;
+      this.update(to, { messages: [...moved, ...this.chat(to).messages] });
       this.keep(to);
+      this.chats.delete(from);
+      this.keep(from);
       this.changed();
     });
   }
@@ -527,13 +544,18 @@ export class Asker {
 }
 
 /** A file as the answer's list names it: a note as a wikilink, a page by its number, anything else by its file name. */
+function isInside(path: string, vault: string | null): boolean {
+  if (!vault) return false;
+  const [file, root] = [path, vault].map((p) => p.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase());
+  return file === root || file.startsWith(`${root}/`);
+}
+
 function noteName(path: string, vault: string | null): string {
   const plain = path.replace(/\\/g, "/");
   // A long document's page (bookPages).
   const page = /\/ask\/[0-9a-f]{64}-\w+\/page-(\d+)\.txt$/.exec(plain);
   if (page) return `p. ${Number(page[1])}`;
-  const root = vault?.replace(/\\/g, "/").replace(/\/$/, "");
-  const inside = root && plain.toLowerCase().startsWith(`${root.toLowerCase()}/`);
+  const inside = isInside(path, vault);
   const name = plain.split("/").pop() ?? plain;
   return inside && /\.md$/i.test(name) ? `[[${name.slice(0, -3)}]]` : name;
 }

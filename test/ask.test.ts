@@ -1,4 +1,5 @@
-import { linkToPaper, pagesIn, PaperText, quotesIn } from "../src/ask/answer";
+import { linkToPaper, pagesIn, PaperText, quotesIn, withPrintedPages, type QuotePlace } from "../src/ask/answer";
+import { renderNote } from "../src/notes/markdown";
 import { Asker, type ChatKeeper } from "../src/ask/asker";
 import { decodeChat } from "../src/ask/chatStore";
 import { openingText, questionText, readPaper, type Paper } from "../src/ask/context";
@@ -229,6 +230,21 @@ describe("chats", () => {
     expect(fake.pictures[3]).toEqual(["page14", "page15"]);
   });
 
+  it("isn't fooled by a stamp on every page of a scan", async () => {
+    const pages = Array.from({ length: 40 }, (_, i) => `Downloaded from the library by a university user on May ${i}`);
+    await asker.ask("a", paper(pages), 1, "What?", settings);
+    expect(asker.chat("a").gap).toBe("scan");
+    expect(fake.sent[0]).toContain("is a scan");
+  });
+
+  it("doesn't say Claude has all of a scan when some pages weren't drawn", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    const scan = paper(["", "", ""]);
+    await asker.ask("a", { ...scan, picture: (i, r) => (i === 2 ? Promise.reject(new Error("no")) : scan.picture(i, r)) }, 0, "What?", settings);
+    expect(fake.sent[0]).not.toContain("all of them");
+    expect(asker.chat("a").gap).toBe("scan");
+  });
+
   it("stops reading a long document when the question is stopped", async () => {
     let read = 0;
     const long = { ...paper(Array(400).fill("x".repeat(100))), pageText: async () => (read++, "x".repeat(100)) };
@@ -354,16 +370,16 @@ describe("chats", () => {
     await asker.ask("a", p, 0, "More?", settings);
     fake.answersStop = false;
     asker.move("a", "b");
-    expect(asker.chat("a").messages).toEqual([]);
     await vi.waitFor(() => expect(asker.chat("b").messages).toHaveLength(2));
+    expect(asker.chat("a").messages).toEqual([]);
     expect(asker.chat("b")).toMatchObject({ busy: null, messages: [{ answer: "This." }, { state: "stopped" }] });
     await asker.ask("b", p, 0, "And?", settings);
     expect(fake.sent.at(-1)).toContain("Reader: What?\nYou: This.");
-    // A chat the other id has is kept.
+    // A chat the other id has is kept, after this one.
     await asker.ask("c", p, 0, "Other?", settings);
     asker.move("c", "b");
     await new Promise((r) => setTimeout(r));
-    expect(asker.chat("b").messages).toHaveLength(3);
+    expect(asker.chat("b").messages.map((m) => m.question)).toEqual(["Other?", "What?", "More?", "And?"]);
   });
 
   it("reports a process that can't be started", async () => {
@@ -472,6 +488,16 @@ describe("the vault", () => {
     expect(fake.calls.at(-1)).toBe("permit 4 false");
   });
 
+  it("is known to have been looked into, also by a search alone", async () => {
+    const search = (path: string) =>
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "s", name: "Grep", input: { pattern: "x", path } }] } });
+    await asker.ask("a", p, 0, "What?", settings);
+    fake.line("a", search("C:/data/ask/book"));
+    expect(asker.chat("a").messages[0].notes).toBe(false);
+    fake.line("a", search("c:\\Users\\me\\Vault"));
+    expect(asker.chat("a").messages[0]).toMatchObject({ notes: true, opened: [] });
+  });
+
   it("isn't said to have changed when the change failed", async () => {
     await asker.ask("a", p, 0, "Change it", settings);
     write("1");
@@ -555,10 +581,40 @@ describe("chats between sessions", () => {
   it("go along to the paper's new id", async () => {
     kept.set("a", JSON.stringify({ v: 1, messages: [{ question: "Old?", answer: "Old." }] }));
     const asker = new Asker(new Fake(), undefined, keeper);
-    await asker.open("a");
+    kept.set("b", JSON.stringify({ v: 1, messages: [{ question: "Theirs?", answer: "Theirs." }] }));
+    // (Neither was shown this session.)
     asker.move("a", "b");
-    await vi.waitFor(() => expect(kept.get("b")).toContain("Old?"));
+    await vi.waitFor(() => expect(kept.get("b")).toMatch(/Old\?.*Theirs\?/));
+    await asker.flush();
     expect(kept.get("a")).toBe("");
+  });
+
+  it("aren't written over when they can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    kept.set("a", "stored");
+    const load = keeper.load;
+    keeper.load = () => Promise.reject(new Error("busy"));
+    const fake = new Fake();
+    const asker = new Asker(fake, undefined, keeper);
+    await asker.ask("a", p, 0, "What?", settings);
+    fake.line("a", result("This."));
+    await asker.flush();
+    expect(kept.get("a")).toBe("stored");
+    keeper.load = load;
+    await asker.ask("a", p, 0, "And?", settings);
+    fake.line("a", result("That."));
+    await asker.flush();
+    expect(kept.get("a")).toContain("And?");
+    vi.restoreAllMocks();
+  });
+
+  it("go to a new process only as far as they are of use", () => {
+    const turns = Array.from({ length: 100 }, (_, i) => ({ about: null, question: `Q${i}?`, answer: "x".repeat(2500) }));
+    const text = openingText({ ...paper(["one"]), title: "T" }, [], { kind: "whole" }, turns);
+    expect(text.length).toBeLessThan(65_000);
+    expect(text).toContain("(Earlier questions are left out.)");
+    expect(text).toContain("Q99?");
+    expect(text).not.toContain("Q0?");
   });
 
   it("are read with care", () => {
@@ -569,14 +625,21 @@ describe("chats between sessions", () => {
 });
 
 describe("links from an answer to the paper", () => {
-  it("are its page numbers", () => {
-    const html = linkToPaper(20, (n) => (n === 11 ? "xii" : String(n + 1)), new Map());
-    expect(html("See p. 12.")).toBe('See <a href="#" class="ask-link" data-page="11" title="Go to page xii (12)">p. 12</a>.');
-    const pages = (s: string) => [...html(s).matchAll(/data-page="(\d+)"[^>]*>([^<]*)</g)].map((m) => `${m[1]}:${m[2]}`);
+  /** An answer as it is drawn. */
+  const draw = (answer: string, quotes = new Map<string, QuotePlace | null>()) =>
+    renderNote(answer, linkToPaper(20, (n) => (n === 11 ? "xii" : String(n + 1)), quotes)).html;
+
+  it("are its page numbers, as they are printed", () => {
+    expect(draw("See p. 12.")).toBe('<p>See <a href="#" class="ask-link" data-page="11" title="Go to page xii, the file’s page 12">p. xii</a>.</p>\n');
+    const pages = (s: string) => [...draw(s).matchAll(/data-page="(\d+)"[^>]*>([^<]*)</g)].map((m) => `${m[1]}:${m[2]}`);
     expect(pages("pp. 3, 7 and 9–10 & p.4")).toEqual(["2:pp. 3", "6:7", "8:9", "9:10", "3:p.4"]);
-    expect(pages("p. 99, its page 3, step. 4, <b>")).toEqual([]);
-    expect(html("p. 99 <b>")).toBe("p. 99 &lt;b&gt;");
+    expect(pages("See pp. 3, 7 and 9.")).toEqual(["2:pp. 3", "6:7", "8:9"]);
+    expect(pages("pp. 12–14.")).toEqual(["11:pp. xii", "13:14"]);
+    expect(pages("p. 5, 3 times")).toEqual(["4:p. 5"]);
+    expect(pages("p. 99, its page 3, step. 4, `p. 3` [p. 3](x)")).toEqual([]);
+    expect(draw("p. 99 <b> & \"x\"")).toBe("<p>p. 99 &lt;b&gt; &amp; &quot;x&quot;</p>\n");
     expect(pagesIn("pp. 3–4, p. 9")).toEqual(new Set([2, 3, 8]));
+    expect(withPrintedPages("On p. 2 and pp. 12–13; p. 99.", 20, (n) => String(n + 223))).toBe("On p. 224 and pp. 234–235; p. 99.");
   });
 
   it("are quotations of some length, where only text is", () => {
@@ -584,6 +647,20 @@ describe("links from an answer to the paper", () => {
       "every credence is a bet",
       "but this one is a quote",
     ]);
+    // A short one doesn't leave its closing mark to open another; emphasis inside is no end.
+    expect(quotesIn('The "agent" is defined by its behaviour, and the "model" comes later')).toEqual([]);
+    expect(quotesIn('"every *rational* agent" must act, which is stronger than "some agents"')).toEqual([]);
+    expect(quotesIn('"every *rational* agent must act"')).toEqual(["every rational agent must act"]);
+    expect(quotesIn('"the sum $x+y$ is always even"')).toEqual([]);
+  });
+
+  it("go on over emphasis, and can't bring in HTML", () => {
+    const place = { page: 0, start: 1, end: 9 };
+    const html = draw('"every *rational* agent acts" & "<img src=x> is not in here"', new Map([["every rational agent acts", place], ["<img src=x> is not in here", null]]));
+    expect(html.match(/data-quote="every rational agent acts"/g)).toHaveLength(3);
+    expect(html).toContain("<em><a ");
+    expect(html).toContain('class="ask-not-found"');
+    expect(html).not.toContain("<img");
   });
 
   it("are found whatever the PDF made of the text", () => {
@@ -599,7 +676,24 @@ describe("links from an answer to the paper", () => {
     // On over the page's end: shown as far as the page goes.
     expect(text.find("and more words of the third", near(9))).toEqual({ page: 1, start: 51, end: 59 });
     expect(text.find("the final cause is a relation", near(9))).toBeNull();
-    expect(new PaperText([{ text: "" }, { text: "p 2" }]).readable).toBe(false);
+    const stamp = { text: "downloaded from the library by a university user on the first of may, all rights reserved" };
+    expect(new PaperText([stamp, stamp, stamp]).readable).toBe(false);
+  });
+
+  it("are found over a note's number, a page's heading and what is left out", () => {
+    const text = new PaperText([
+      { text: "we have no evidence.3 this holds of every agent who" },
+      { text: "42 a. lee, on bets acts under pressure. " + "filler words ".repeat(1000) },
+    ]);
+    const none = new Set<number>();
+    expect(text.find("we have no evidence. This holds of every agent", none)).toMatchObject({ page: 0, start: 0 });
+    expect(text.find("this holds of every agent who acts under pressure", none)).toMatchObject({ page: 0, start: 22 });
+    expect(text.find("this holds of every agent who sleeps under pressure", none)).toBeNull();
+    expect(text.find("we have … every agent", none)).toMatchObject({ page: 0 });
+    // Not in the paper: known at once, however often it starts.
+    const start = performance.now();
+    expect(text.find("filler … words that are nowhere in it", none)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });
 

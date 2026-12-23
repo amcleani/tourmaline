@@ -326,11 +326,11 @@ silently dropped).
 | 14f | **Highlight links and embeds** | A note embedding `![[x.pdf#hl=…]]` shows just that passage; clicking it opens the PDF there, and the sidebar lists the notes linking to each highlight ✅ |
 | 14g | **Obsidian plugin: search and focus mode** | In a two-column paper in Obsidian, F and the arrows step in reading order and H highlights the step; Ctrl+F finds text ✅ |
 | 14h | **Obsidian plugin: release** | The plugin installs with BRAT from a GitHub release, and the desktop app's updater still finds desktop releases ✅ |
-| 15a | **Ask: the panel**: a tab beside Annotations that runs the user's own Claude Code on the open paper; side panels of any width | In a 30-page paper, "what does this page argue?" is answered about the page on screen, streamed, with formulas rendered; Stop works; a panel dragged wider keeps its width after a restart |
-| 15b | **Ask about a selection** | Selecting a sentence and pressing Q asks about that sentence, and in focus mode Q asks about the current step; a question about a formula or figure is answered from the page's picture |
-| 15c | **The vault**: Claude reads the user's notes, and writes only when asked | "What have I written about this?" is answered from the notes with links to them; a note it is asked to write is shown first and saved only after Allow; a file the vault's rules put off-limits can't be read |
-| 15d | **Long books and scans** | A question about a 600-page book finds the right page without sending the whole book; a scanned page can be asked about |
-| 15e | **Answers that stay useful**: saved chats, page links, answer to note | After a restart the paper's chat is still there and goes on; clicking "p. 12" in an answer goes there; an answer saved as a highlight's note exports with it |
+| 15a | **Ask: the panel**: a tab beside Annotations that runs the user's own Claude Code on the open paper; side panels of any width | In a 30-page paper, "what does this page argue?" is answered about the page on screen, streamed, with formulas rendered; Stop works; a panel dragged wider keeps its width after a restart ✅ |
+| 15b | **Ask about a selection** | Selecting a sentence and pressing Q asks about that sentence, and in focus mode Q asks about the current step; a question about a formula or figure is answered from the page's picture ✅ |
+| 15c | **The vault**: Claude reads the user's notes, and writes only when asked | "What have I written about this?" is answered from the notes with links to them; a note it is asked to write is shown first and saved only after Allow; a file the vault's rules put off-limits can't be read ✅ |
+| 15d | **Long books and scans** | A question about a 600-page book finds the right page without sending the whole book; a scanned page can be asked about ✅ |
+| 15e | **Answers that stay useful**: saved chats, page links, answer to note | After a restart the paper's chat is still there and goes on; clicking "p. 12" in an answer goes there; an answer saved as a highlight's note exports with it ✅ |
 
 Phases 7 (Ink) and 8 (Equation → LaTeX) were taken out of the plan for now
 (2026-10-07); the other phases keep their numbers. Set aside, in case they
@@ -673,7 +673,7 @@ Max plan, on `test/fixtures/`)
   output; `useAsk.ts`, `AskPanel.tsx`. Answers are drawn with `NoteView`, so
   formulas use the vault's preamble. All `invoke` calls stay in
   `src/platform/`; a stand-in answers in the browser and in tests.
-- Chats are kept in the library (a new migration, 15e), and Claude Code runs with
+- Chats are kept in the library (app state `ask.chat:<work id>`), and Claude Code runs with
   `--no-session-persistence`: its own chat files are deleted after 30 days by
   default and their format may change. A chat opened again starts a new process
   with the paper and the chat so far. If Stop gets no answer, the process is
@@ -681,11 +681,13 @@ Max plan, on `test/fixtures/`)
 - `SelectionToolbar` is shared with the Obsidian plugin: its Ask button is
   optional and the plugin doesn't pass it.
 
-**15e**: "p. 12" in an answer is a link (`rememberPlace()` first, so Back
+**15e**: Claude names pages by their place in the file; the panel, a copied
+answer and a saved one show the number printed there. "p. 12" in an answer is a link (`rememberPlace()` first, so Back
 works). Quoted sentences are looked up in that page's text, and one that isn't
 there is marked, so an invented quotation shows. An answer can be copied as
-Markdown or saved as the note of a highlight on the passage; only that puts
-it where the export to the vault can see it.
+Markdown or saved as the note of a highlight on the passage, starting
+"**Claude:**" so that it isn't taken for the reader's own; only that puts it
+where the export to the vault can see it.
 
 **Rules**
 - Tourmaline never reads, stores or passes on Claude credentials. Signing in is
@@ -706,7 +708,9 @@ it where the export to the vault can see it.
 - *Deny rules* are written `Read(//c/Users/...)`: with `//C:/...` Claude Code
   2.1.332 takes the rule and never applies it. Hidden folders are denied too
   (plugin settings can hold keys). A vault whose rules can't be read isn't
-  used. After an update of Claude Code: `cargo test real_claude -- --ignored`.
+  used. The tools aren't allowed beforehand (`--allowedTools`), which would
+  also allow odd spellings of a path that the rules miss. After an update of
+  Claude Code: `cargo test real_claude_code -- --ignored`.
 - Opus with high effort unless the user chooses otherwise in the panel.
 - Off until turned on in the panel. The feature is called "Ask"; Anthropic's
   names are used only to say what it runs.

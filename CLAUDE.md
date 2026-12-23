@@ -632,23 +632,47 @@ paper may have been annotated in Obsidian. Tests: `test/exportSharing.test.ts`
 Code installed and signed in on this computer (desktop app only; off until
 turned on). `src-tauri/src/assistant.rs` is the only code that starts it and
 makes the whole command line: `claude -p` with JSON lines both ways, none of the
-user's own Claude Code setup (`--safe-mode --restricted`), no tools, no saved
-session; model and effort come from fixed lists. It never touches
-credentials; `status()` only asks `claude auth status`. Never widen what it may
-do from the page. One process per paper (`Chats`), ended when the app quits.
-`src/ask/`: `protocol.ts` reads its lines (unknown kinds are ignored),
-`context.ts` is what is sent (the paper's pages in reading order, once per
-process, nearest first up to `PAPER_BUDGET`; then only the page on screen),
-both pure; `asker.ts` keeps the chats, by work id, and the processes: the chat
-is ours, a process is disposable (idle, more than two, another model, a stop
-that isn't answered), and the next question starts one with the paper and the
-chat so far. Starting and ending one paper's process take turns (`inTurn`).
-`useAsk.ts`, `ui/AskPanel.tsx`; answers are drawn by `NoteView`. In a browser a
-stand-in answers. Tests: `test/ask.test.ts`; with the real Claude Code (uses the
-plan): `cargo test real_claude_code -- --ignored`.
-To try it in the dev app while the installed one is open, give it another
-identifier (`npx tauri dev --config '{"identifier":"com.tourmaline.devtest"}'`),
-or single-instance hands the launch to the installed app.
+user's own Claude Code setup (`--safe-mode --restricted`), no saved session;
+model and effort come from fixed lists. It never touches credentials;
+`status()` only asks `claude auth status`. Never widen what it may do from
+the page. One process per paper (`Chats`), ended when the app quits.
+`src/ask/`: `protocol.ts` reads its lines (unknown kinds are ignored);
+`context.ts` is the instructions and what is sent; `passage.ts` what a
+question is about (a selection, or focus mode's step); `picture.ts` page
+pictures; `answer.ts` page links and quotations (Claude writes a page's place
+in the file; the reader is shown, and copies and saves, the printed number); `asker.ts` the chats, by work
+id, and the processes: the chat is ours (kept in app state
+`ask.chat:<work id>`, `chatStore.ts`), a process is disposable (idle, more than
+two, another model, vault or version of the file, a stop that isn't
+answered), and the next question starts one with the paper and the chat so
+far. Starting and ending one paper's process take turns (`inTurn`). What a
+process has been sent (`sent`, `pictured`) is noted only once it was sent.
+The app itself re-renders only when a chat's state changes (`useAsk`); the
+panel follows the text.
+- *How much of the paper* (`Extent`): whole, up to `PAPER_BUDGET`; a longer one
+  as page files in `<data>/ask/<sha256>-columns/` (`ask_book.rs`), its working
+  folder, with the contents and the pages near the reader in the message; a
+  scan as pictures. Each question brings the picture of its page, once.
+- *The vault* (`ask_vault.rs`): read without asking, by the vault's CLAUDE.md and
+  the deny (and ask) rules of its `.claude/settings.json`; hidden folders are
+  closed. Rules must be spelled `//c/Users/...` (`//C:/...` is silently
+  ignored) and made for the real path too. Never pass `--allowedTools`: it
+  answers yes to odd spellings of a path (`SECRET~1.MD`, `x.md::$DATA`), which
+  deny rules don't catch and which otherwise come as requests we refuse. If
+  the rules can't be read, there is no vault.
+- *Changes to notes* come as `can_use_tool` requests: `change()` checks each
+  (notes only, Tourmaline's sections and the properties kept, except `AI:
+  true/false`) and shows the reader the result; `permit` gives the tool our
+  own input, which can only do what was shown. `sections()` must agree with
+  `findRegion` in `src/vault/export.ts`.
+- In a browser a stand-in answers (`src/platform/ask.ts`; a question with "write"
+  in it asks to change a note). Tests: `test/ask.test.ts`,
+  `test/AskPanel.test.tsx`; after an update of Claude Code, and after touching
+  the command line, with the real one (uses the plan):
+  `cargo test real_claude_code -- --ignored`.
+- To try it in the dev app while the installed one is open, give it another
+  identifier (`npx tauri dev --config '{"identifier":"com.tourmaline.devtest"}'`),
+  or single-instance hands the launch to the installed app.
 
 **Side panels.** The right one has tabs (`RightPanel` in `app/session.ts`,
 `PanelTabs`). Widths: `app/panels.ts` (app state `panels`) and `PanelResizer`,

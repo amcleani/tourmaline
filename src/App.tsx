@@ -109,7 +109,7 @@ import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
 import { usePanelWidths } from "./app/panels";
 import { useAsk, useAsker } from "./ask/useAsk";
 import type { OutlineEntry, Paper } from "./ask/context";
-import { PaperText, type QuotePlace } from "./ask/answer";
+import { PaperText, withPrintedPages, type QuotePlace } from "./ask/answer";
 import type { Message } from "./ask/asker";
 import { passageStep, readyQuestion, stepPassage, textPassage, type Passage, type ReadyQuestion } from "./ask/passage";
 import { pagePicture } from "./ask/picture";
@@ -962,7 +962,7 @@ export function App() {
       authors: (entry && authorString(entry)) ?? null,
       pageCount: pdf.numPages,
       pageText: async (page) => (await whileOpen(pdf, getPageLines(pdf, page, detectColumns))).lines.map((l) => l.text).join("\n"),
-      picture: (page, rect) => pagePicture(pdf, page, rect),
+      picture: (page, rect, small) => pagePicture(pdf, page, rect, small),
       outline: async () => flatOutline(await whileOpen(pdf, loadOutline(pdf))),
       label: (page) => labels?.[page] ?? null,
     };
@@ -1001,16 +1001,20 @@ export function App() {
     if (!quote || !(await viewerRef.current?.selectText(quote.page, quote.start, quote.end))) viewerRef.current?.goToPage(page);
     viewerRef.current?.focus();
   }, []);
+  /** An answer to be kept elsewhere, with the page numbers a reader would cite. */
+  const answerText = (m: Message) =>
+    withPrintedPages(m.answer.trim(), activePdf?.numPages ?? 0, (p) => activeTab?.labels?.[p] ?? String(p + 1));
   const copyAnswer = async (m: Message) => {
     try {
-      await copyText(m.answer.trim());
+      await copyText(answerText(m));
       setNotice("Copied the answer");
     } catch (e) {
       reportError("Could not copy the answer", e);
     }
   };
   /** Whether an answer can go on a highlight: its question was about a passage of the file that is open. */
-  const canSaveAnswer = (m: Message) => !!m.answer.trim() && !!activeFile && m.version.startsWith(activeFile) && !!m.about && !!passageStep(m.about);
+  const isOpenVersion = (m: Message) => !!activeFile && m.version.startsWith(activeFile);
+  const canSaveAnswer = (m: Message) => !!m.answer.trim() && isOpenVersion(m) && !!m.about && !!passageStep(m.about);
   const saveAnswer = async (m: Message) => {
     const step = m.about && passageStep(m.about);
     const pdf = activePdf;
@@ -1019,7 +1023,7 @@ export function App() {
       const now = () => (latest.current.activeTab?.pdf === pdf ? latest.current.notes : null);
       const { annotation } = await markFocusStep(step, pdf, now, { categoryId: latest.current.currentCategory, withNote: true });
       if (!annotation) return;
-      const text = `**Claude:** ${m.answer.trim()}`;
+      const text = `**Claude:** ${answerText(m)}`;
       const note = annotation.note.trim() ? `${annotation.note.trimEnd()}\n\n${text}` : text;
       await latest.current.notes.edit(annotation, { note });
       setSelectedId(annotation.id);
@@ -2600,6 +2604,7 @@ export function App() {
                     paperText={paperText}
                     onFollow={followAnswer}
                     onCopy={copyAnswer}
+                    isOpen={isOpenVersion}
                     canSave={canSaveAnswer}
                     onSave={saveAnswer}
                     onForgetAbout={() => setAskAbout(null)}

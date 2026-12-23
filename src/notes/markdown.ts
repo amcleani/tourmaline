@@ -105,18 +105,39 @@ export interface RenderedNote {
   math: NoteMath[];
 }
 
-/** Makes HTML of a run of plain text (it must escape it). */
-export type Decorate = (text: string) => string;
+/** A run of plain text in a paragraph. */
+export interface TextRun {
+  text: string;
+  /** What is between it and the run before: nothing (or emphasis starting or ending), a line break, or something that isn't text. */
+  after: "nothing" | "break" | "other";
+}
+/** Makes HTML of each run of a paragraph's text outside links (it must escape it). */
+export type Decorate = (runs: TextRun[]) => string[];
 
-// Text outside links goes through `decorate`, if the caller gave one.
-md.renderer.rules.text = (tokens, idx, _options, env) => {
-  const { decorate } = env as { decorate?: Decorate };
-  const { content } = tokens[idx];
-  if (!decorate) return md.utils.escapeHtml(content);
-  let links = 0;
-  for (let i = 0; i < idx; i++) links += tokens[i].type === "link_open" ? 1 : tokens[i].type === "link_close" ? -1 : 0;
-  return links > 0 ? md.utils.escapeHtml(content) : decorate(content);
-};
+md.core.ruler.push("decorate", (state) => {
+  const { decorate } = state.env as { decorate?: Decorate };
+  if (!decorate) return;
+  for (const block of state.tokens) {
+    const runs: { token: (typeof state.tokens)[number]; run: TextRun }[] = [];
+    let after: TextRun["after"] = "nothing";
+    let links = 0;
+    for (const token of block.children ?? []) {
+      if (token.type === "link_open") links++;
+      else if (token.type === "link_close") links--;
+      if (token.type === "text" && links === 0) {
+        if (!token.content) continue;
+        runs.push({ token, run: { text: token.content, after } });
+        after = "nothing";
+      } else if (token.type === "softbreak" || token.type === "hardbreak") {
+        if (after === "nothing") after = "break";
+      } else if (!/^(em|strong|s)_(open|close)$/.test(token.type)) after = "other";
+    }
+    if (runs.length === 0) continue;
+    const html = decorate(runs.map((r) => r.run));
+    runs.forEach((r, i) => (r.token.meta = { html: html[i] }));
+  }
+});
+md.renderer.rules.text = (tokens, idx) => (tokens[idx].meta as { html?: string } | null)?.html ?? md.utils.escapeHtml(tokens[idx].content);
 
 export function renderNote(text: string, decorate?: Decorate): RenderedNote {
   const env = { math: [] as NoteMath[], decorate };

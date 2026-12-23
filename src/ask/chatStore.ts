@@ -66,6 +66,7 @@ export function decodeChat(json: string | null): Omit<Message, "id">[] {
           version: text(m.version),
           answer: text(m.answer),
           changes: Array.isArray(m.changes) ? m.changes.flatMap(readChange) : [],
+          notes: m.notes === true,
           opened: Array.isArray(m.opened) ? m.opened.filter((x): x is string => typeof x === "string") : [],
           state,
           error: textOrNull(m.error),

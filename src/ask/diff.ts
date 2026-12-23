@@ -73,6 +73,6 @@ function withoutDistant(lines: DiffLine[]): DiffLine[] {
  */
 export function visible(text: string): string {
   return text
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u3164]/gu, (c) => (c === "\t" ? c : `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`))
+    .replace(/[\p{Cc}\p{Cf}\u00a0\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u115f\u1160\u3164\ufe00-\ufe0f]/gu, (c) => (c === "\t" ? c : `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`))
     .replace(/ +$/, (spaces) => "·".repeat(spaces.length));
 }

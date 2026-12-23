@@ -66,6 +66,17 @@ pub fn save(dir: &Path, name: &str, pages: &[String]) -> Result<PathBuf> {
 /// Removes the documents' folders used longest ago. Each is renamed first: that
 /// fails for one a process works in (on Windows), which then stays whole.
 fn prune(dir: &Path, except: &str) {
+    // What a crash left half done.
+    let old = |e: &std::fs::DirEntry| {
+        let time = e.metadata().and_then(|m| m.modified()).ok();
+        time.and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 60 * 60)
+    };
+    let left = |name: &str| ["part-", "gone-"].iter().any(|p| name.strip_prefix(p).is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(left) && old(&e) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut folders: Vec<_> = entries
         .flatten()

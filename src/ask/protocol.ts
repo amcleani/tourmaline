@@ -15,8 +15,8 @@ export type AnswerEvent =
   | { kind: "break" }
   /** It looks something up in the vault. */
   | { kind: "lookup" }
-  /** Files it wants to open (full paths), by the use of the tool. */
-  | { kind: "opening"; files: { tool: string; path: string }[] }
+  /** Files it wants to open, and folders or files it searches (full paths), by the use of the tool. */
+  | { kind: "opening"; files: { tool: string; path: string; search: boolean }[] }
   /** How uses of tools ended; `error`: why one did nothing. */
   | { kind: "results"; results: { tool: string; error: string | null }[] }
   | { kind: "limits"; session: Limit | null; week: Limit | null }
@@ -64,8 +64,8 @@ export function readLine(line: string): AnswerEvent | null {
       const content = object(m.message).content;
       const files = (Array.isArray(content) ? content : [])
         .map(object)
-        .filter((c) => c.type === "tool_use" && c.name === "Read")
-        .map((c) => ({ tool: string(c.id), path: string(object(c.input).file_path) }))
+        .filter((c) => c.type === "tool_use" && (c.name === "Read" || c.name === "Grep"))
+        .map((c) => ({ tool: string(c.id), path: string(object(c.input)[c.name === "Read" ? "file_path" : "path"]), search: c.name === "Grep" }))
         .filter((f) => f.path);
       return files.length > 0 ? { kind: "opening", files } : null;
     }

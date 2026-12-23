@@ -613,7 +613,7 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .checkbox-label { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .update-status:empty { display: none; }
 .update-notes p { white-space: pre-wrap; }
-.button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.button:is([aria-disabled="true"], :disabled) { opacity: 0.5; cursor: default; }
 .field-label { display: block; margin: 12px 0 6px; }
 .text-input {
   width: 100%;

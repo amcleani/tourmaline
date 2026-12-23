@@ -99,9 +99,13 @@ impl VaultAccess {
             };
             let settings: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .map_err(|e| message(format!("The vault's .claude/{name}, which says what Claude mustn't open, can't be read: {e}")))?;
-            // (Ask has no way to put a question about reading, so what needs one is closed too.)
+            // Reading that needs a question is closed too, as Ask has no way to
+            // put it. (Changes are always asked about.)
             for list in ["deny", "ask"] {
                 for rule in settings["permissions"][list].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if list == "ask" && !["Read", "Grep", "Glob"].iter().any(|t| rule.trim_start().starts_with(t)) {
+                        continue;
+                    }
                     deny.extend(bases.iter().filter_map(|b| absolute_rule(rule, b)));
                 }
             }
@@ -166,7 +170,7 @@ impl VaultAccess {
             // name for a folder.
             let short = name.split('~').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_digit()));
             if name.contains(':') || name.ends_with(['.', ' ']) || short {
-                return Err(message(format!("{path} is not a plain file name")));
+                return Err(message(format!("{path} is not a plain file name (no : in it, no ~ before a digit, no . or space at the end)")));
             }
             names.push(name);
         }
@@ -187,7 +191,9 @@ impl VaultAccess {
     /// What a use of the Write or Edit tool would change, if it may be put to the reader; else why not, for Claude to read.
     pub fn change(&self, tool: &str, input: &Value) -> Result<Change> {
         if !["Write", "Edit"].contains(&tool) {
-            return Err(message("this is closed to you here; only notes in the vault can be changed, with Write or Edit"));
+            return Err(message(
+                "this is closed to you here. A file is read by its plain path in the vault; one whose name has a ~ before a digit can't be opened at all (tell the reader if that is why)",
+            ));
         }
         let field = |name: &str| input[name].as_str().map(|s| s.replace("\r\n", "\n"));
         let file = input["file_path"].as_str().unwrap_or_default();
@@ -313,15 +319,35 @@ fn properties<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     all.iter().enumerate().filter(|(i, l)| !(is_ai(l) && alone(*i))).map(|(_, l)| *l).collect()
 }
 
+/// Whether a note's `AI` line is the only one, and where it was, or the last of its properties.
+fn ai_in_place(before: &str, after: &str) -> bool {
+    let places = |t: &str| {
+        let lines: Vec<&str> = t.lines().collect();
+        let all = frontmatter(&lines).0;
+        let at: Vec<usize> = all.iter().enumerate().filter(|(_, l)| l.starts_with("AI:")).map(|(i, _)| i).collect();
+        (at, all.len())
+    };
+    let ((was, _), (is, count)) = (places(before), places(after));
+    is == was || (is.len() == 1 && was.len() < 2 && (was == is || is[0] + 1 == count)) || is.is_empty()
+}
+
 /// Refuses a change to what isn't Claude's to change in a note.
 fn check_kept(before: &str, after: &str) -> Result<()> {
     let markers = |t: &str| t.matches("%% tourmaline:").count();
     if sections(before)? != sections(after)? || markers(before) != markers(after) {
         return Err(message("the section between the %% tourmaline %% markers is Tourmaline's: leave it, and its markers alone on their lines, exactly as they are"));
     }
+    // A lone %% or <!-- above a section would hide it.
+    let hidden = |t: &str| {
+        let above = t.find("%% tourmaline:begin").map_or("", |i| &t[..i]);
+        (above.matches("%%").count() % 2, above.matches("<!--").count() > above.matches("-->").count())
+    };
+    if hidden(before) != hidden(after) {
+        return Err(message("this would start a comment (%% or <!--) that takes in Tourmaline's section"));
+    }
     let of = |t| properties(&str::lines(t).collect::<Vec<_>>()).join("\n");
-    if !before.is_empty() && of(before) != of(after) {
-        return Err(message("the note's properties (frontmatter) must stay as they are, except a line AI: true or AI: false: suggest the change to the reader instead"));
+    if !before.is_empty() && (of(before) != of(after) || !ai_in_place(before, after)) {
+        return Err(message("the note's properties (frontmatter) must stay as they are, except one line AI: true or AI: false, where it was or else the last of them: suggest the change to the reader instead"));
     }
     Ok(())
 }
@@ -339,7 +365,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".obsidian")).unwrap();
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         std::fs::write(root.join("CLAUDE.md"), "Skip private notes.").unwrap();
-        std::fs::write(root.join(".claude/settings.json"), r#"{"permissions":{"deny":["Read(./Notes/secret answer.md)","Bash(rm *)","Read(keys.md)"],"ask":["Read(./Drafts/**)"]}}"#).unwrap();
+        std::fs::write(root.join(".claude/settings.json"), r#"{"permissions":{"deny":["Read(./Notes/secret answer.md)","Bash(rm *)","Read(keys.md)"],"ask":["Read(./Drafts/**)","Edit"]}}"#).unwrap();
         std::fs::write(root.join("a.md"), NOTE).unwrap();
         let access = VaultAccess::open(&root).unwrap();
         (dir, access)
@@ -398,6 +424,11 @@ mod tests {
         let quotes = edit("\"Hi there\"", "x", false).unwrap_err().to_string();
         assert!(quotes.contains("quotation marks"), "{quotes}");
         assert!(edit("AI: false", "AI: true", false).is_ok());
+        assert!(edit("AI: false", "AI: false\nAI: true", false).is_err());
+        assert!(edit("tags: x\nAI: false", "AI: true\ntags: x", false).is_err());
+        assert!(edit("One two", "%%\nOne two", false).is_err());
+        assert!(edit("One two", "<!--\nOne two", false).is_err());
+        assert!(edit("One two", "%%a comment%% One two", false).is_ok());
         assert!(edit("AI: false", "AI: [", false).is_err());
         assert!(edit("tags: x\nAI: false", "tags:\nAI: true\n  - x", false).is_err());
         assert!(edit("tags: x", "tags: y", false).is_err());
