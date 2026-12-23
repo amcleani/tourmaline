@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { PaperText } from "../src/ask/answer";
 import { Asker } from "../src/ask/asker";
 import type { Paper } from "../src/ask/context";
 import { DEFAULT_ASK, type AskSettings } from "../src/ask/settings";
@@ -48,6 +49,8 @@ beforeEach(() => {
 const wantsFocus = { current: false };
 const onStop = vi.fn(() => asker.stop("a"));
 const onLeave = vi.fn();
+const onFollow = vi.fn();
+const onCopy = vi.fn();
 const panel = (props: { status?: AskStatus | null; settings?: AskSettings } = {}) => (
   <>
     <button type="button">Page</button>
@@ -63,6 +66,12 @@ const panel = (props: { status?: AskStatus | null; settings?: AskSettings } = {}
       onSettings={() => {}}
       onCheckAgain={() => {}}
       about={null}
+      pageCount={9}
+      paperText={async () => new PaperText([{ text: "every credence is a bet on the truth ".repeat(20) }, { text: "so it is said" }])}
+      onFollow={onFollow}
+      onCopy={onCopy}
+      canSave={() => false}
+      onSave={() => {}}
       onForgetAbout={() => {}}
       onReady={() => {}}
       onLeave={onLeave}
@@ -122,17 +131,43 @@ describe("the Ask panel", () => {
     expect(document.activeElement).toBe(screen.getByText("Page"));
   });
 
+  it("links an answer to the paper, and marks a quotation that isn't in it", async () => {
+    render(panel());
+    fireEvent.change(box(), { target: { value: "Where?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const text = 'On p. 2 and p. 40. "Credence is a bet on" but "no bet is ever a credence".';
+    act(() => emit({ type: "line", line: JSON.stringify({ type: "result", subtype: "success", result: text }) }));
+    // (The answer is drawn again once its quotations were looked up.)
+    expect((await screen.findByText(/no bet is ever a credence/, { selector: "span" })).className).toBe("ask-not-found");
+    fireEvent.click(screen.getByText("p. 2"));
+    expect(onFollow).toHaveBeenLastCalledWith(1, null);
+    // No such page: no link.
+    expect(screen.queryByText("p. 40")).toBeNull();
+    fireEvent.click(screen.getByText('"Credence is a bet on"'));
+    expect(onFollow).toHaveBeenLastCalledWith(0, expect.objectContaining({ page: 0, start: 6 }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(onCopy).toHaveBeenCalledWith(expect.objectContaining({ answer: text }));
+  });
+
   it("shows a change to a note, and makes it only when allowed", async () => {
     render(panel());
     fireEvent.change(box(), { target: { value: "Fix my note" } });
     fireEvent.keyDown(box(), { key: "Enter" });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
-    act(() => emit({ type: "write", id: "7", path: "Inbox/bets.md", before: "One\nTwo", after: "One\n2" }));
+    act(() => emit({ type: "write", id: "7", tool: "t", path: "Inbox/bets.md", before: "One\nTwo", after: "One\n2" }));
     const card = screen.getByRole("group", { name: "Change to Inbox/bets" });
     expect(card.textContent).toContain("Removed: Two");
     expect(card.textContent).toContain("Added: 2");
     expect(permits).toEqual([]);
+    expect(card.textContent).toContain("(1 line added, 1 removed)");
+    // The second click of a double click on the card before this one.
     fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(permits).toEqual([]);
+    const now = performance.now();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(now + 1000);
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    clock.mockRestore();
     expect(permits).toEqual(["7 true"]);
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.getByText(/^Changed/)).toBeTruthy();

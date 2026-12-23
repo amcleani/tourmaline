@@ -14,7 +14,7 @@ export interface AskStatus {
 export type AskProcessEvent =
   | { type: "line"; line: string }
   /** Claude asks to change a note of the vault: answer with `permit`. */
-  | { type: "write"; id: string; path: string; before: string | null; after: string }
+  | { type: "write"; id: string; tool: string; path: string; before: string | null; after: string }
   | { type: "writeCancelled"; id: string }
   | { type: "exit"; detail: string };
 
@@ -92,7 +92,7 @@ function standIn(): AskProcesses {
       if (!c) throw new Error("the chat has ended");
       say(chat, { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.08, resetsAt: Date.now() / 1000 + 7200 } } } });
       if (/write/i.test(text.split("\n\n").at(-1) ?? "")) {
-        c.onEvent({ type: "write", id: "w", path: "Inbox/stand-in.md", before: "# Title\n\nOne\nTwo\nThree\nFour\nFive\n", after: "# Title\n\nOne\nTwo\nThree and a half\nFour\nFive\nSix\n" });
+        c.onEvent({ type: "write", id: "w", tool: "w", path: "Inbox/stand-in.md", before: "# Title\n\nOne\nTwo\nThree\nFour\nFive\n", after: "# Title\n\nOne\nTwo\nThree and a half\nFour\nFive\nSix\n" });
         await new Promise<void>((r) => (c.permitted = r));
       }
       let at = 0;

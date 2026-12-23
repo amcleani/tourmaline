@@ -65,6 +65,8 @@ import {
 import { useVaultMath } from "./math/useVaultMath";
 import { pdfTitle } from "./pdf/title";
 import { getPageLines } from "./pdf/pageLines";
+import type { PageText } from "./pdf/search";
+import { getPageText } from "./pdf/textCache";
 import { markStep as markFocusStep, type MarkOptions } from "./focus/markStep";
 import { columnsNotice, DEFAULT_FOCUS_SETTINGS, EYE_HEIGHTS, nextChoice, readFocusSettings, STEP_UNITS, type FocusSettings } from "./focus/settings";
 import { useFocusMode } from "./focus/useFocusMode";
@@ -107,7 +109,9 @@ import { PanelTabs, RIGHT_PANELS } from "./ui/PanelTabs";
 import { usePanelWidths } from "./app/panels";
 import { useAsk, useAsker } from "./ask/useAsk";
 import type { OutlineEntry, Paper } from "./ask/context";
-import { readyQuestion, stepPassage, textPassage, type Passage, type ReadyQuestion } from "./ask/passage";
+import { PaperText, type QuotePlace } from "./ask/answer";
+import type { Message } from "./ask/asker";
+import { passageStep, readyQuestion, stepPassage, textPassage, type Passage, type ReadyQuestion } from "./ask/passage";
 import { pagePicture } from "./ask/picture";
 import { CategoriesDialog } from "./ui/CategoriesDialog";
 import { CommandPalette } from "./ui/CommandPalette";
@@ -445,6 +449,7 @@ export function App() {
     // Unsaved note drafts first, then everything queued for the library.
     await Promise.all([...draftFlushers.current].map((flush) => flush()));
     await annotationsSettled.current();
+    await asker.flush();
     const pending = [...saveTimers.current.keys()];
     saveTimers.current.forEach((timer) => clearTimeout(timer));
     saveTimers.current.clear();
@@ -937,6 +942,12 @@ export function App() {
 
   const assistant = useAsk(asker, activeWork, rightPanel === "ask" && !!activePdf);
   const askWantsFocus = useRef(false);
+  const [, setAskFocusTick] = useState(0);
+  /** The panel, or its question box, takes focus with the next render (which this makes sure of). */
+  const focusAsk = useCallback(() => {
+    askWantsFocus.current = true;
+    setAskFocusTick((n) => n + 1);
+  }, []);
   /** What the next question is about, shown over the question box; the paper it is in. */
   const [askAbout, setAskAbout] = useState<{ work: string; passage: Passage } | null>(null);
   const aboutHere = askAbout && askAbout.work === activeWork ? askAbout.passage : null;
@@ -967,21 +978,75 @@ export function App() {
     if (capture) return textPassage(pdf, capture);
     return focus.active && focus.step ? stepPassage(pdf, focus.step) : null;
   };
-  /** Q, or one of the questions that need no typing (`ready`). */
-  const askCommand = async (ready: ReadyQuestion | null) => {
+  /** The open paper's text, to look quotations up in; read once a document. */
+  const paperTexts = useRef(new WeakMap<PDFDocumentProxy, Promise<PaperText>>());
+  const paperText = useCallback(async (): Promise<PaperText | null> => {
+    if (!activePdf) return null;
+    let reading = paperTexts.current.get(activePdf);
+    if (!reading) {
+      const read = async () => {
+        const pages: PageText[] = [];
+        for (let i = 0; i < activePdf.numPages; i++) pages.push((await getPageText(activePdf, i)).text);
+        return new PaperText(pages);
+      };
+      reading = whileOpen(activePdf, read());
+      reading.catch(() => paperTexts.current.delete(activePdf));
+      paperTexts.current.set(activePdf, reading);
+    }
+    return reading;
+  }, [activePdf]);
+  /** From a link in an answer to the paper: a page, or a quotation, which is selected there. */
+  const followAnswer = useCallback(async (page: number, quote: QuotePlace | null) => {
+    latest.current.rememberPlace();
+    if (!quote || !(await viewerRef.current?.selectText(quote.page, quote.start, quote.end))) viewerRef.current?.goToPage(page);
+    viewerRef.current?.focus();
+  }, []);
+  const copyAnswer = async (m: Message) => {
+    try {
+      await copyText(m.answer.trim());
+      setNotice("Copied the answer");
+    } catch (e) {
+      reportError("Could not copy the answer", e);
+    }
+  };
+  /** Whether an answer can go on a highlight: its question was about a passage of the file that is open. */
+  const canSaveAnswer = (m: Message) => !!m.answer.trim() && !!activeFile && m.version.startsWith(activeFile) && !!m.about && !!passageStep(m.about);
+  const saveAnswer = async (m: Message) => {
+    const step = m.about && passageStep(m.about);
+    const pdf = activePdf;
+    if (!step || !pdf || !canSaveAnswer(m)) return;
+    try {
+      const now = () => (latest.current.activeTab?.pdf === pdf ? latest.current.notes : null);
+      const { annotation } = await markFocusStep(step, pdf, now, { categoryId: latest.current.currentCategory, withNote: true });
+      if (!annotation) return;
+      const text = `**Claude:** ${m.answer.trim()}`;
+      const note = annotation.note.trim() ? `${annotation.note.trimEnd()}\n\n${text}` : text;
+      await latest.current.notes.edit(annotation, { note });
+      setSelectedId(annotation.id);
+      setNotice("Saved as a note on the highlight");
+    } catch (e) {
+      reportError("Could not save the answer", e);
+    }
+  };
+  /**
+   * Q, or one of the questions that need no typing (`ready`): about what is
+   * selected, focus mode's step or, while it shows in the panel, the passage
+   * chosen before. `shown`: from the panel, so about what it shows.
+   */
+  const askCommand = async (ready: ReadyQuestion | null, shown = false) => {
     const work = activeWork;
     if (!work) return;
     try {
-      const about = ready === "summarise" ? null : ((await passageNow()) ?? aboutHere);
+      const about = ready === "summarise" ? null : shown ? aboutHere : ((await passageNow()) ?? (rightPanel === "ask" ? aboutHere : null));
       if (latest.current.activeTab?.workId !== work) return;
       const question = ready && readyQuestion(ready, about);
-      askWantsFocus.current = true;
+      focusAsk();
       setRightPanel("ask");
       // Not turned on yet: the question waits in the box.
       if (question && latest.current.assistant.settings?.on) latest.current.askQuestion(question, about);
       else {
         if (question) askDrafts.current.set(work, question);
-        if (about) setAskAbout({ work, passage: about });
+        setAskAbout(about && { work, passage: about });
       }
     } catch (e) {
       reportError("Could not read the selection", e);
@@ -1638,6 +1703,10 @@ export function App() {
 
   // Actions read the latest state through a ref, so commands register once.
   const latest = useRef({
+    rememberPlace,
+    copyAnswer,
+    saveAnswer,
+    canSaveAnswer,
     assistant,
     askQuestion,
     askCommand,
@@ -1679,6 +1748,10 @@ export function App() {
     splitZoom,
   });
   latest.current = {
+    rememberPlace,
+    copyAnswer,
+    saveAnswer,
+    canSaveAnswer,
     assistant,
     askQuestion,
     askCommand,
@@ -1762,10 +1835,19 @@ export function App() {
       askWantsFocus.current = !showing && panel === "ask";
       setRightPanel(showing ? null : panel);
     };
+    const lastAnswer = () => {
+      const work = latest.current.activeTab?.workId;
+      return work ? asker.chat(work).messages.findLast((m) => m.answer.trim()) : undefined;
+    };
     const answerChange = (allow: boolean) => {
       const work = latest.current.activeTab?.workId;
       const change = work && asker.asked(work);
-      if (work && change) asker.permit(work, change.id, allow);
+      if (!work || !change) return;
+      // Nothing is allowed unseen.
+      if (allow && latest.current.rightPanel !== "ask") {
+        setRightPanel("ask");
+        setNotice("This is the change Claude asks for: look at it, then allow it");
+      } else asker.permit(work, change.id, allow);
     };
     const cycleTab = (direction: 1 | -1) => {
       const list = tabsRef.current;
@@ -1888,6 +1970,15 @@ export function App() {
       askExplain: () => latest.current.askCommand("explain"),
       askDefine: () => latest.current.askCommand("define"),
       askSummarise: () => latest.current.askCommand("summarise"),
+      copyAnswer: async () => {
+        const m = lastAnswer();
+        if (m) await latest.current.copyAnswer(m);
+      },
+      saveAnswer: async () => {
+        const m = lastAnswer();
+        if (m && latest.current.canSaveAnswer(m)) await latest.current.saveAnswer(m);
+        else setNotice("Only an answer about a passage of this file can be saved: select the passage and ask about it");
+      },
       allowChange: () => answerChange(true),
       refuseChange: () => answerChange(false),
       stopAnswer: () => {
@@ -1898,7 +1989,7 @@ export function App() {
         const work = latest.current.activeTab?.workId;
         if (!work) return;
         asker.clear(work);
-        askWantsFocus.current = latest.current.rightPanel === "ask";
+        if (latest.current.rightPanel === "ask") focusAsk();
       },
       resetPanels: panels.reset,
       highlight: () => {
@@ -2505,8 +2596,14 @@ export function App() {
                     onSettings={assistant.change}
                     onCheckAgain={assistant.checkAgain}
                     about={aboutHere}
+                    pageCount={pageCount}
+                    paperText={paperText}
+                    onFollow={followAnswer}
+                    onCopy={copyAnswer}
+                    canSave={canSaveAnswer}
+                    onSave={saveAnswer}
                     onForgetAbout={() => setAskAbout(null)}
-                    onReady={(which) => registry.execute(`ask.${which}`, "other")}
+                    onReady={(which) => void askCommand(which, true)}
                     onLeave={() => viewerRef.current?.focus()}
                     onAsk={(question) => askQuestion(question, aboutHere)}
                     onStop={() => registry.execute("ask.stop", "other")}

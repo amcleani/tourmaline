@@ -823,6 +823,12 @@ label.checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .ask-answer pre { overflow-x: auto; }
 .ask-answer table { display: block; overflow-x: auto; border-collapse: collapse; margin-bottom: 0.7em; overflow-wrap: normal; }
 .ask-answer :is(th, td) { padding: 3px 8px; border: 1px solid var(--border); text-align: left; }
+.ask-answer a.ask-link { color: var(--accent); text-decoration: none; }
+.ask-answer a.ask-link:hover { text-decoration: underline; }
+.ask-answer a.ask-link.quote { color: inherit; text-decoration: underline dotted var(--accent); text-underline-offset: 3px; }
+.ask-answer a.ask-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 2px; }
+.ask-not-found { text-decoration: underline wavy var(--danger-text); text-underline-offset: 3px; cursor: help; }
+.ask-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .ask-opened { margin-top: 6px; font-size: 0.85rem; color: var(--text-muted); }
 .ask-write { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: var(--radius); }
 .ask-write.done { border-color: var(--border); font-size: 0.9rem; }

@@ -12,14 +12,18 @@ use crate::vault;
 
 /// The vault's own instructions to Claude are cut at this length (the command line has a limit).
 const MAX_RULES: usize = 10_000;
-const MAX_DENY: usize = 6_000;
+const MAX_DENY: usize = 8_000;
+/// How cut rules end (asker.ts looks for it, to tell the reader).
+const CUT: &str = "\n(cut here)";
 
 fn message(text: impl Into<String>) -> Error {
     Error::Message(text.into())
 }
 
 pub struct VaultAccess {
+    /// The vault as it was chosen, and where it really is (they differ if there is a link on the way).
     root: PathBuf,
+    real: PathBuf,
     /// Permission rules, as Claude Code reads them: what it must not open.
     deny: Vec<String>,
     /// The vault's CLAUDE.md: how its owner wants Claude to use it.
@@ -34,6 +38,10 @@ pub struct Change {
     /// The note as it is (line ends as \n); None for a new one.
     pub before: Option<String>,
     pub after: String,
+    /// What the tool is given instead of Claude's own input, so that it does
+    /// just this. (Claude Code's Edit has rules of its own: deleting text
+    /// can take the line end after it along.)
+    pub input: Value,
 }
 
 /// A path as Claude Code's permission rules want it: `//c/Users/...`. (With
@@ -77,9 +85,12 @@ impl VaultAccess {
     /// Fails, rather than let Claude read too much, if the vault's rules can't be read.
     pub fn open(root: &Path) -> Result<Self> {
         vault::check_vault(root)?;
-        let base = rule_path(root)?;
+        let real = root.canonicalize()?;
+        // A rule holds for one spelling of a path only, so each is made for both.
+        let mut bases = vec![rule_path(root)?, rule_path(&real)?];
+        bases.dedup();
         // Settings of Obsidian and its plugins, Git's own files...
-        let mut deny = vec![format!("Read({base}/**/.*)"), format!("Read({base}/**/.*/**)")];
+        let mut deny: Vec<String> = bases.iter().flat_map(|b| [format!("Read({b}/**/.*)"), format!("Read({b}/**/.*/**)")]).collect();
         for name in ["settings.json", "settings.local.json"] {
             let text = match std::fs::read_to_string(root.join(".claude").join(name)) {
                 Ok(text) => text,
@@ -88,29 +99,40 @@ impl VaultAccess {
             };
             let settings: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .map_err(|e| message(format!("The vault's .claude/{name}, which says what Claude mustn't open, can't be read: {e}")))?;
-            let rules = settings["permissions"]["deny"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            deny.extend(rules.filter_map(|r| absolute_rule(r, &base)));
+            // (Ask has no way to put a question about reading, so what needs one is closed too.)
+            for list in ["deny", "ask"] {
+                for rule in settings["permissions"][list].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    deny.extend(bases.iter().filter_map(|b| absolute_rule(rule, b)));
+                }
+            }
         }
+        deny.sort();
+        deny.dedup();
         if deny.iter().map(String::len).sum::<usize>() > MAX_DENY {
             return Err(message("The vault's .claude/settings.json has too many rules for Ask"));
         }
-        let mut rules = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
+        let mut rules = match std::fs::read_to_string(root.join("CLAUDE.md")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(message(format!("The vault's CLAUDE.md, its rules for Claude, can't be read: {e}"))),
+        };
         if rules.len() > MAX_RULES {
             let end = (0..=MAX_RULES).rev().find(|i| rules.is_char_boundary(*i)).unwrap_or(0);
             rules.truncate(end);
-            rules.push_str("\n(cut here)");
+            rules.push_str(CUT);
         }
-        Ok(Self { root: root.to_path_buf(), deny, rules })
+        Ok(Self { root: root.to_path_buf(), real, deny, rules })
     }
 
-    /// The part of the command line that gives Claude the vault. Reading needs
-    /// no consent; what does is asked for on the output.
+    /// The part of the command line that gives Claude the vault. It reads there
+    /// without asking. Everything else it asks for on the output: changes, and
+    /// also odd spellings of a path (`SECRET~1.MD`, `x.md::$DATA`), which get
+    /// past the deny rules. So the tools must not be allowed beforehand
+    /// (`--allowedTools`): that would answer yes for us.
     pub fn arguments(&self) -> Vec<String> {
         [
             "--tools",
             "Read,Grep,Glob,Edit,Write",
-            "--allowedTools",
-            "Read,Grep,Glob",
             "--add-dir",
             &self.root.to_string_lossy(),
             "--permission-prompts",
@@ -128,18 +150,22 @@ impl VaultAccess {
     fn relative(&self, path: &str) -> Result<String> {
         let outside = || message(format!("{path} is not in the vault"));
         let same = |a: &Component, b: &Component| if cfg!(windows) { a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) } else { a == b };
-        let mut rest = Path::new(path).components();
-        for part in self.root.components() {
-            if !rest.next().is_some_and(|c| same(&c, &part)) {
-                return Err(outside());
-            }
-        }
+        let below = |root: &Path| {
+            let mut rest = Path::new(path).components();
+            root.components().all(|part| rest.next().is_some_and(|c| same(&c, &part))).then_some(rest)
+        };
+        let real = self.real.to_string_lossy();
+        let real = Path::new(real.strip_prefix(r"\\?\").unwrap_or(&real));
+        let rest = below(&self.root).or_else(|| below(real)).ok_or_else(outside)?;
         let mut names = Vec::new();
         for part in rest {
             let Component::Normal(name) = part else { return Err(outside()) };
             let name = name.to_str().ok_or_else(outside)?;
-            // Windows drops these ends, and `:` names a stream of a file: the name checked wouldn't be the file written.
-            if name.contains(':') || name.ends_with(['.', ' ']) {
+            // The name checked must be the file written: Windows drops these
+            // ends, `:` names a stream of a file, and `OBSIDI~1` is another
+            // name for a folder.
+            let short = name.split('~').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_digit()));
+            if name.contains(':') || name.ends_with(['.', ' ']) || short {
                 return Err(message(format!("{path} is not a plain file name")));
             }
             names.push(name);
@@ -147,66 +173,155 @@ impl VaultAccess {
         Ok(names.join("/"))
     }
 
+    /// Refuses a path that leads into a hidden folder by way of a link.
+    fn check_visible(&self, path: &str) -> Result<()> {
+        let full = self.root.join(path);
+        let there = full.ancestors().find(|p| p.exists()).unwrap_or(&self.root).canonicalize()?;
+        let inside = there.strip_prefix(&self.real).map_err(|_| message(format!("{path} is outside the vault")))?;
+        if inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+            return Err(message(format!("{path} is in a hidden folder")));
+        }
+        Ok(())
+    }
+
     /// What a use of the Write or Edit tool would change, if it may be put to the reader; else why not, for Claude to read.
     pub fn change(&self, tool: &str, input: &Value) -> Result<Change> {
+        if !["Write", "Edit"].contains(&tool) {
+            return Err(message("this is closed to you here; only notes in the vault can be changed, with Write or Edit"));
+        }
         let field = |name: &str| input[name].as_str().map(|s| s.replace("\r\n", "\n"));
-        let path = self.relative(input["file_path"].as_str().unwrap_or_default())?;
+        let file = input["file_path"].as_str().unwrap_or_default();
+        let path = self.relative(file)?;
         // (Notes only, in no hidden folder, and no link out of the vault.)
-        let before = vault::read_note(&self.root, &path)?.map(|n| n.text.replace("\r\n", "\n"));
-        let after = match (tool, &before) {
-            ("Write", _) => field("content").ok_or_else(|| message("there is no content"))?,
-            ("Edit", _) => {
-                let (old, new) = (field("old_string").unwrap_or_default(), field("new_string").unwrap_or_default());
-                let text = before.as_deref().unwrap_or_default();
-                match text.matches(old.as_str()).count() {
-                    _ if old.is_empty() && text.is_empty() => new,
-                    _ if old.is_empty() => return Err(message("old_string is empty")),
-                    0 => return Err(message("old_string isn't in the note as it is now; read it again")),
-                    1 => text.replacen(&old, &new, 1),
-                    _ if input["replace_all"].as_bool() == Some(true) => text.replace(&old, &new),
-                    _ => return Err(message("old_string is in the note more than once; give more of the text around it")),
+        let raw = vault::read_note(&self.root, &path)?.map(|n| n.text);
+        self.check_visible(&path)?;
+        let crlf = raw.as_deref().is_some_and(|t| t.contains("\r\n"));
+        if crlf && raw.as_deref().is_some_and(|t| t.replace("\r\n", "").contains('\n')) {
+            return Err(message("the note has two kinds of line ends, which changing it could mix up; ask the reader to make the change"));
+        }
+        let mark = raw.as_deref().is_some_and(|t| t.starts_with('\u{feff}'));
+        let before = raw.map(|t| t.trim_start_matches('\u{feff}').replace("\r\n", "\n"));
+        let after = if tool == "Write" {
+            field("content").ok_or_else(|| message("there is no content"))?
+        } else {
+            let (old, new) = (field("old_string").unwrap_or_default(), field("new_string").unwrap_or_default());
+            let text = before.as_deref().unwrap_or_default();
+            match text.matches(old.as_str()).count() {
+                _ if old.is_empty() && text.is_empty() => new,
+                _ if old.is_empty() => return Err(message("old_string is empty")),
+                0 if plain_quotes(text).contains(&plain_quotes(&old)) => {
+                    return Err(message("the quotation marks of old_string aren't those of the note (“ ” ‘ ’); copy them exactly"))
+                }
+                0 => return Err(message("old_string isn't in the note as it is now; read it again")),
+                1 => text.replacen(&old, &new, 1),
+                _ if input["replace_all"].as_bool() == Some(true) => text.replace(&old, &new),
+                _ => return Err(message("old_string is in the note more than once; give more of the text around it")),
+            }
+        };
+        let input = match &before {
+            Some(text) if *text == after => return Err(message("this changes nothing in the note")),
+            Some(text) if !text.is_empty() => {
+                if after.trim().is_empty() {
+                    return Err(message("this would leave the note empty; ask the reader to do that"));
+                }
+                check_kept(text, &after)?;
+                if tool == "Edit" {
+                    json!({ "file_path": file, "old_string": text, "new_string": after, "replace_all": false })
+                } else {
+                    // (Write puts the content as it is: with the note's own line ends.)
+                    let content = if crlf { after.replace('\n', "\r\n") } else { after.clone() };
+                    json!({ "file_path": file, "content": if mark { format!("\u{feff}{content}") } else { content } })
                 }
             }
-            _ => return Err(message("only notes in the vault can be changed, with Write or Edit")),
+            _ => {
+                check_kept("", &after)?;
+                match tool {
+                    "Edit" => json!({ "file_path": file, "old_string": "", "new_string": after }),
+                    _ => json!({ "file_path": file, "content": after }),
+                }
+            }
         };
-        check_kept(before.as_deref().unwrap_or_default(), &after)?;
-        Ok(Change { path, before, after })
+        Ok(Change { path, before, after, input })
     }
 }
 
-/// Tourmaline's own sections, markers and all.
-fn sections(text: &str) -> Result<Vec<&str>> {
-    const BEGIN: &str = "%% tourmaline:begin";
-    const END: &str = "%% tourmaline:end %%";
+fn plain_quotes(text: &str) -> String {
+    text.replace(['“', '”'], "\"").replace(['‘', '’'], "'")
+}
+
+/// The lines of a note's properties (frontmatter), and the line its text starts at.
+fn frontmatter<'a>(lines: &[&'a str]) -> (Vec<&'a str>, usize) {
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return (Vec::new(), 0);
+    }
+    match lines.iter().skip(1).position(|l| ["---", "..."].contains(&l.trim_end())) {
+        Some(end) => (lines[1..=end].to_vec(), end + 2),
+        None => (Vec::new(), 0),
+    }
+}
+
+/// Tourmaline's own sections, markers and all, as the export finds them
+/// (`proseLines` and `findRegion` in src/vault/export.ts): each marker alone
+/// on its line, outside code blocks, plain or with a paper's id.
+fn sections(text: &str) -> Result<Vec<String>> {
+    let unclear = || message("the %% tourmaline %% markers of this note would be unclear: each section has one begin line, then one end line, outside code blocks");
+    let marker = |line: &str, kind: &str| {
+        let inner = line.trim().strip_prefix("%% tourmaline:")?.strip_suffix("%%")?.strip_prefix(kind)?.trim().to_string();
+        (!inner.contains(char::is_whitespace)).then_some(inner)
+    };
+    let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(BEGIN) {
-        let from = &rest[start..];
-        let end = from.find(END).ok_or_else(|| message("a Tourmaline section would have no end"))? + END.len();
-        out.push(&from[..end]);
-        rest = &from[end..];
+    let mut open: Option<(String, usize)> = None;
+    let mut fence: Option<(char, usize)> = None;
+    for (i, line) in lines.iter().enumerate().skip(frontmatter(&lines).1) {
+        let start = line.trim_start_matches(' ');
+        let kind = start.chars().next().filter(|c| "`~".contains(*c) && line.len() - start.len() <= 3);
+        let run = kind.map_or(0, |k| start.chars().take_while(|c| *c == k).count());
+        if let Some((k, length)) = fence {
+            if run >= length && kind == Some(k) {
+                fence = None;
+            }
+            continue;
+        }
+        if run >= 3 {
+            fence = kind.map(|k| (k, run));
+            continue;
+        }
+        if let Some(id) = marker(line, "begin") {
+            if open.replace((id, i)).is_some() {
+                return Err(unclear());
+            }
+        } else if let Some(id) = marker(line, "end") {
+            match open.take() {
+                Some((begun, from)) if begun == id => out.push(lines[from..=i].join("\n")),
+                _ => return Err(unclear()),
+            }
+        }
+    }
+    if open.is_some() {
+        return Err(unclear());
     }
     Ok(out)
 }
 
-/// The properties of a note, without `AI`, which says that Claude wrote in it.
-fn properties(text: &str) -> Vec<&str> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        return Vec::new();
-    }
-    let all: Vec<&str> = lines.collect();
-    let Some(end) = all.iter().position(|l| l.trim_end() == "---") else { return Vec::new() };
-    all[..end].iter().filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("ai:")).copied().collect()
+/// The properties without a line `AI: true` or `AI: false`, which says whether Claude wrote in the note.
+fn properties<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let (all, _) = frontmatter(lines);
+    let is_ai = |l: &str| l.strip_prefix("AI:").is_some_and(|v| ["true", "false"].contains(&v.trim()));
+    // (Not one in the middle of another property's list or text, which would then be its own.)
+    let alone = |i: usize| !all.get(i + 1).is_some_and(|next| next.starts_with([' ', '\t', '-']));
+    all.iter().enumerate().filter(|(i, l)| !(is_ai(l) && alone(*i))).map(|(_, l)| *l).collect()
 }
 
-/// Refuses a change to what isn't Claude's to change in a note that exists.
+/// Refuses a change to what isn't Claude's to change in a note.
 fn check_kept(before: &str, after: &str) -> Result<()> {
-    if sections(before).unwrap_or_default() != sections(after)? {
-        return Err(message("the section between the %% tourmaline %% markers is Tourmaline's: leave it exactly as it is"));
+    let markers = |t: &str| t.matches("%% tourmaline:").count();
+    if sections(before)? != sections(after)? || markers(before) != markers(after) {
+        return Err(message("the section between the %% tourmaline %% markers is Tourmaline's: leave it, and its markers alone on their lines, exactly as they are"));
     }
-    if !before.is_empty() && properties(before) != properties(after) {
-        return Err(message("the note's properties (frontmatter) must stay as they are, except AI: suggest the change to the reader instead"));
+    let of = |t| properties(&str::lines(t).collect::<Vec<_>>()).join("\n");
+    if !before.is_empty() && of(before) != of(after) {
+        return Err(message("the note's properties (frontmatter) must stay as they are, except a line AI: true or AI: false: suggest the change to the reader instead"));
     }
     Ok(())
 }
@@ -215,6 +330,8 @@ fn check_kept(before: &str, after: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    const NOTE: &str = "---\ntags: x\nAI: false\n---\nOne two two. “Hi there”\n%% tourmaline:begin %%\nhl\n%% tourmaline:end %%\nMore\n%% tourmaline:begin 12-ab %%\nhl2\n%% tourmaline:end 12-ab %%\nEnd";
+
     fn vault() -> (tempfile::TempDir, VaultAccess) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -222,8 +339,8 @@ mod tests {
         std::fs::create_dir_all(root.join(".obsidian")).unwrap();
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         std::fs::write(root.join("CLAUDE.md"), "Skip private notes.").unwrap();
-        std::fs::write(root.join(".claude/settings.json"), r#"{"permissions":{"deny":["Read(./Notes/secret answer.md)","Bash(rm *)","Read(keys.md)"]}}"#).unwrap();
-        std::fs::write(root.join("a.md"), "---\ntags: x\nAI: false\n---\r\nOne two two.\r\n%% tourmaline:begin %%\nhl\n%% tourmaline:end %%\nEnd").unwrap();
+        std::fs::write(root.join(".claude/settings.json"), r#"{"permissions":{"deny":["Read(./Notes/secret answer.md)","Bash(rm *)","Read(keys.md)"],"ask":["Read(./Drafts/**)"]}}"#).unwrap();
+        std::fs::write(root.join("a.md"), NOTE).unwrap();
         let access = VaultAccess::open(&root).unwrap();
         (dir, access)
     }
@@ -249,8 +366,14 @@ mod tests {
     fn takes_the_vaults_rules_or_nothing() {
         let (dir, access) = vault();
         assert_eq!(access.rules, "Skip private notes.");
-        assert_eq!(access.deny.len(), 4);
-        assert!(access.deny[2].ends_with("/Notes/secret answer.md)"));
+        assert_eq!(access.deny.len(), 5, "{:?}", access.deny);
+        assert!(access.deny.iter().any(|r| r.ends_with("/Notes/secret answer.md)")));
+        assert!(access.deny.iter().any(|r| r.ends_with("/Drafts/**)")), "ask is closed too");
+        assert!(!access.arguments().contains(&"--allowedTools".to_string()));
+        std::fs::write(dir.path().join("CLAUDE.md"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(VaultAccess::open(dir.path()).is_err());
+        std::fs::remove_file(dir.path().join("CLAUDE.md")).unwrap();
+        assert!(VaultAccess::open(dir.path()).is_ok());
         std::fs::write(dir.path().join(".claude/settings.json"), "{ not json").unwrap();
         assert!(VaultAccess::open(dir.path()).is_err());
     }
@@ -261,7 +384,8 @@ mod tests {
         let at = |name: &str| access.root.join(name).to_string_lossy().into_owned();
         let new = access.change("Write", &json!({ "file_path": at("Inbox\\new.md"), "content": "Hi\r\n" }));
         let expected = if cfg!(windows) { "Inbox/new.md" } else { "Inbox\\new.md" };
-        assert_eq!(new.unwrap(), Change { path: expected.into(), before: None, after: "Hi\n".into() });
+        let new = new.unwrap();
+        assert_eq!((new.path.as_str(), new.before, new.after.as_str()), (expected, None, "Hi\n"));
 
         let edit = |old: &str, new: &str, all: bool| {
             access.change("Edit", &json!({ "file_path": at("a.md"), "old_string": old, "new_string": new, "replace_all": all }))
@@ -270,18 +394,45 @@ mod tests {
         assert!(edit("two", "2", true).unwrap().after.contains("One 2 2."));
         assert!(edit("two", "2", false).is_err());
         assert!(edit("three", "3", false).is_err());
+        assert!(edit("two", "two", true).is_err(), "changes nothing");
+        let quotes = edit("\"Hi there\"", "x", false).unwrap_err().to_string();
+        assert!(quotes.contains("quotation marks"), "{quotes}");
         assert!(edit("AI: false", "AI: true", false).is_ok());
+        assert!(edit("AI: false", "AI: [", false).is_err());
+        assert!(edit("tags: x\nAI: false", "tags:\nAI: true\n  - x", false).is_err());
         assert!(edit("tags: x", "tags: y", false).is_err());
+        assert!(edit("hl2", "mine", false).is_err());
+        assert!(edit("More\n%%", "More %%", false).is_err());
+        assert!(edit("More", "```\nMore", false).is_err());
+        assert!(edit("More", "More, and more", false).is_ok());
+        assert!(edit("%% tourmaline:begin 12-ab %%\nhl2\n%% tourmaline:end 12-ab %%\n", "", false).is_err());
         assert!(edit("hl", "mine", false).is_err());
         assert!(edit("One", "%% tourmaline:begin %%\n%% tourmaline:end %%", false).is_err());
         assert!(access.change("Write", &json!({ "file_path": at("a.md"), "content": "All new" })).is_err());
     }
 
     #[test]
+    fn has_the_tool_do_just_what_is_shown() {
+        let (_dir, access) = vault();
+        let note = access.root.join("b.md");
+        let at = note.to_string_lossy().into_owned();
+        std::fs::write(&note, "x TODO\r\ny TODO\r\nend").unwrap();
+        let edit = json!({ "file_path": at, "old_string": " TODO", "new_string": "", "replace_all": true });
+        let change = access.change("Edit", &edit).unwrap();
+        assert_eq!(change.after, "x\ny\nend");
+        assert_eq!(change.input, json!({ "file_path": at, "old_string": "x TODO\ny TODO\nend", "new_string": "x\ny\nend", "replace_all": false }));
+        let write = json!({ "file_path": at, "content": "x\ny" });
+        assert_eq!(access.change("Write", &write).unwrap().input["content"], "x\r\ny");
+        assert!(access.change("Write", &json!({ "file_path": at, "content": " \n" })).is_err());
+        std::fs::write(&note, "x\r\ny\nz").unwrap();
+        assert!(access.change("Write", &write).is_err(), "mixed line ends");
+    }
+
+    #[test]
     fn changes_only_notes_in_the_vault() {
         let (_dir, access) = vault();
         let root = access.root.to_string_lossy().into_owned();
-        for path in ["/.obsidian/x.md", "/database.bib", "/../x.md", "/a/../../x.md", "/x.md.", "/x.txt:y.md", "", "x"] {
+        for path in ["/.obsidian/x.md", "/database.bib", "/../x.md", "/a/../../x.md", "/x.md.", "/x.txt:y.md", "/OBSIDI~1/x.md", "/a~1.md", "", "x"] {
             let path = format!("{root}{path}");
             assert!(access.change("Write", &json!({ "file_path": path, "content": "x" })).is_err(), "{path}");
         }

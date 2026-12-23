@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Asker, Message } from "../ask/asker";
+import { linkToPaper, pagesIn, quotesIn, type PaperText, type QuotePlace, type Quotes } from "../ask/answer";
 import type { Passage, ReadyQuestion } from "../ask/passage";
 import type { Limit } from "../ask/protocol";
 import { EFFORTS, MODELS, type AskEffort, type AskModel, type AskSettings } from "../ask/settings";
@@ -26,6 +27,15 @@ interface Props {
   /** What the question will be about: a passage chosen with Q. */
   about: Passage | null;
   onForgetAbout: () => void;
+  pageCount: number;
+  /** The paper's text, to look quotations up in; null if it is closed. */
+  paperText: () => Promise<PaperText | null>;
+  /** Goes to a page, or to a quotation on it. */
+  onFollow: (page: number, quote: QuotePlace | null) => void;
+  onCopy: (message: Message) => void;
+  /** Whether an answer can be saved as a note on what its question was about. */
+  canSave: (message: Message) => boolean;
+  onSave: (message: Message) => void;
   onReady: (question: ReadyQuestion) => void;
   /** Escape: back to the paper. */
   onLeave: () => void;
@@ -118,7 +128,7 @@ function Problem({ status }: { status: AskStatus }) {
 
 const BUSY = { reading: "Reading the paper…", waiting: "Thinking…", searching: "Looking it up…", asking: "Waiting for you to allow a change to a note.", writing: "Answering…", retrying: "Anthropic isn’t answering; trying again…" };
 
-function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
+function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, onDraft, about, pageCount, paperText, onFollow, onCopy, canSave, onSave, onForgetAbout, onReady, onLeave, onSettings, onAsk, onStop, onNewChat }: Props & { settings: AskSettings }) {
   useSyncExternalStore(asker.subscribe, asker.getVersion);
   const chat = asker.chat(paper);
   const id = useId();
@@ -186,7 +196,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
         <div ref={content}>
         {count === 0 && <p className="muted">Ask anything about this paper. Claude has read it and knows which page you are on.</p>}
         {chat.messages.map((m) => (
-          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} onPermit={permit} />
+          <Exchange key={m.id} message={m} page={pageLabel(m.about?.page ?? m.page)} label={pageLabel} pageCount={pageCount} paperText={paperText} onFollow={onFollow} onCopy={onCopy} onSave={canSave(m) ? onSave : null} onPermit={permit} />
         ))}
         {chat.busy && chat.busy !== "writing" && <p className="ask-busy muted">{BUSY[chat.busy]}</p>}
         </div>
@@ -201,7 +211,7 @@ function Conversation({ asker, paper, settings, status, pageLabel, draft: kept, 
             : "This PDF is a scan: Claude sees only the pages around the one you ask about."}
         </p>
       )}
-      {chat.noVault && <p className="ask-gap small">Claude can’t use your notes. {chat.noVault}</p>}
+      {chat.vaultNote && <p className="ask-gap small">{chat.vaultNote}</p>}
       <form
         className="ask-form"
         onSubmit={(e) => {
@@ -321,8 +331,20 @@ function PassageQuote({ passage, page }: { passage: Passage; page: string }) {
   return passage.kind === "figure" ? <p className="ask-quote">The figure on page {page}</p> : <blockquote className="ask-quote">{passage.text}</blockquote>;
 }
 
-/** (Memo: only the last one changes while an answer comes in.) */
-const Exchange = memo(function Exchange({ message, page, onPermit }: { message: Message; page: string; onPermit: (id: string, allow: boolean) => void }) {
+interface ExchangeProps {
+  message: Message;
+  /** The page asked about, as it is called. */
+  page: string;
+  label: (page: number) => string;
+  pageCount: number;
+  paperText: Props["paperText"];
+  onFollow: Props["onFollow"];
+  onCopy: (message: Message) => void;
+  onSave: ((message: Message) => void) | null;
+  onPermit: (id: string, allow: boolean) => void;
+}
+
+function Exchange({ message, page, onCopy, onSave, onPermit, ...links }: ExchangeProps) {
   return (
     <article className="ask-exchange" aria-label={`Question on page ${page}`}>
       <div className="ask-asked">
@@ -330,14 +352,75 @@ const Exchange = memo(function Exchange({ message, page, onPermit }: { message: 
         {message.about && <PassageQuote passage={message.about} page={page} />}
         <p>{message.question}</p>
       </div>
-      {message.answer && <NoteView text={message.answer} className="ask-answer" />}
+      {message.answer && <Answer message={message} {...links} />}
       {message.changes.map((c) => (
         <AskWrite key={c.id} change={c} onPermit={(allow) => onPermit(c.id, allow)} />
       ))}
       {message.opened.length > 0 && message.state !== "answering" && <NoteView text={`Read: ${message.opened.join(", ")}`} className="ask-opened" />}
       {message.state === "stopped" && <p className="small muted">Stopped.</p>}
       {message.state === "failed" && <p className="ask-error">Couldn’t answer: {message.error}</p>}
+      {message.answer && message.state !== "answering" && (
+        <div className="ask-actions">
+          <button type="button" className="chip" onClick={() => onCopy(message)}>
+            Copy
+          </button>
+          {onSave && (
+            <button type="button" className="chip" onClick={() => onSave(message)} title="Highlights the passage, with this answer as its note">
+              Save as note
+            </button>
+          )}
+        </div>
+      )}
     </article>
+  );
+}
+
+const NO_QUOTES: Quotes = new Map();
+
+/** An answer, its page numbers and quotations links to the paper. */
+const Answer = memo(function Answer({ message, label, pageCount, paperText, onFollow }: Pick<ExchangeProps, "message" | "label" | "pageCount" | "paperText" | "onFollow">) {
+  const { answer, state, question, about, opened } = message;
+  const [quotes, setQuotes] = useState(NO_QUOTES);
+  // Notes were read for it: words not in the paper may well be from them.
+  const notesRead = opened.some((o) => o.startsWith("[["));
+  useEffect(() => {
+    if (state === "answering") return;
+    let current = true;
+    const wanted = quotesIn(answer);
+    if (wanted.length === 0) return;
+    paperText()
+      .then((text) => {
+        if (!current || !text?.readable) return;
+        const near = pagesIn(answer);
+        const asked = `${question}\n${about?.text ?? ""}`;
+        const found = new Map<string, QuotePlace | null>();
+        for (const q of wanted) {
+          const place = text.find(q, near);
+          if (place || (!notesRead && !asked.includes(q))) found.set(q, place);
+        }
+        setQuotes(found);
+      })
+      .catch((e) => console.error("Could not look up the answer's quotations", e));
+    return () => {
+      current = false;
+    };
+  }, [answer, state, question, about, notesRead, paperText]);
+  // (`label` is made anew with every render of the app; what it says changes only with the paper.)
+  const labels = useRef(label);
+  labels.current = label;
+  const decorate = useMemo(() => linkToPaper(pageCount, (p) => labels.current(p), quotes), [pageCount, quotes]);
+  return (
+    // The links inside are what is clicked (or activated with Enter).
+    <div
+      onClick={(e) => {
+        const link = (e.target as HTMLElement).closest<HTMLElement>("a.ask-link");
+        if (!link) return;
+        const place = link.dataset.quote === undefined ? null : quotes.get(link.dataset.quote);
+        onFollow(place?.page ?? Number(link.dataset.page), place ?? null);
+      }}
+    >
+      <NoteView text={answer} className="ask-answer" decorate={decorate} />
+    </div>
   );
 });
 

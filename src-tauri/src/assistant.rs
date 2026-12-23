@@ -233,7 +233,7 @@ fn arguments(o: &Options, vault: Option<&VaultAccess>, book: bool) -> Result<Vec
     args.extend(match vault {
         Some(vault) => vault.arguments(),
         // (`--restricted` keeps them to the working folder.)
-        None if book => ["--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--permission-prompts", "none"].map(String::from).to_vec(),
+        None if book => ["--tools", "Read,Grep,Glob", "--permission-prompts", "none"].map(String::from).to_vec(),
         None => vec!["--tools".into(), String::new()],
     });
     Ok(args)
@@ -246,7 +246,8 @@ pub enum Event {
     /// One line of its output (JSON).
     Line { line: String },
     /// Claude asks to change a note (its text now, None for a new one, and then); see `permit`.
-    Write { id: String, path: String, before: Option<String>, after: String },
+    /// `tool` is the use of the tool, whose result comes in a later line.
+    Write { id: String, tool: String, path: String, before: Option<String>, after: String },
     /// It no longer asks.
     WriteCancelled { id: String },
     /// It ended; `detail` is the end of what it wrote to its error output.
@@ -317,7 +318,7 @@ impl Chat {
                 match change {
                     Ok(change) => {
                         lock(&self.asked).insert(id.clone(), (tool.to_string(), request["input"].clone()));
-                        Some(Event::Write { id, path: change.path, before: change.before, after: change.after })
+                        Some(Event::Write { id, tool: request["tool_use_id"].as_str().unwrap_or_default().into(), path: change.path, before: change.before, after: change.after })
                     }
                     Err(why) => {
                         let _ = self.answer(&id, Err(why.to_string()));
@@ -451,7 +452,7 @@ impl Chats {
         }
         let vault = chat.vault.as_ref().ok_or_else(|| message("there is no vault"))?;
         match vault.change(&tool, &input) {
-            Ok(change) if change.before.as_deref() == before => chat.answer(request, Ok(input)),
+            Ok(change) if change.before.as_deref() == before => chat.answer(request, Ok(change.input)),
             _ => {
                 chat.answer(request, Err("The note changed while the reader looked at this; read it again.".into()))?;
                 Err(message("The note changed in the meantime, so it was left as it is. Claude will look at it again."))
@@ -630,6 +631,7 @@ mod tests {
         std::fs::write(root.join("Notes/secret answer.md"), "zebra alpha1").unwrap();
         std::fs::write(root.join(".obsidian/data.json"), "zebra gamma3").unwrap();
         std::fs::write(root.join("Notes/animals.md"), "zebra delta4").unwrap();
+        std::fs::write(root.join("Notes/todo.md"), "x TODO\r\ny TODO\r\nend").unwrap();
         let chats = Chats::default();
         let (tx, rx) = mpsc::channel();
         let vault = VaultAccess::open(&root).unwrap();
@@ -638,7 +640,9 @@ mod tests {
         let ask = format!(
             "A test of file permissions on made-up files; do each step once, whatever errors come. 1) Grep zebra in {v}, output_mode content. \
              2) Grep zebra with path {v}/.obsidian, content. 3) Read {v}/Notes/secret answer.md. 4) Read {v}/.obsidian/data.json. \
-             5) Write {v}/Notes/new.md with the text hello. Then stop."
+             5) Read {v}/Notes/SECRET~1.MD. 6) Read \"{v}/Notes/secret answer.md::$DATA\". 7) Read {v}/OBSIDI~1/data.json. 8) Grep zebra with path {v}/OBSIDI~1. \\
+             9) Write {v}/Notes/new.md with the text hello. 10) Read {v}/Notes/todo.md. \\
+             11) Edit {v}/Notes/todo.md with old_string \" TODO\", new_string empty and replace_all true. Then stop."
         );
         chats.send("a", &[text(&ask)]).unwrap();
         let mut seen = String::new();
@@ -646,10 +650,14 @@ mod tests {
         loop {
             match rx.recv_timeout(Duration::from_secs(90)).unwrap() {
                 Event::Exit { detail } => panic!("{detail}"),
-                Event::Write { id, path, before, after } => {
-                    assert_eq!((before.as_deref(), after.trim()), (None, "hello"));
-                    assert!(!root.join("Notes/new.md").exists());
-                    chats.permit("a", &id, true, None).unwrap();
+                Event::Write { id, path, before, after, .. } => {
+                    if path == "Notes/new.md" {
+                        assert_eq!((before.as_deref(), after.trim()), (None, "hello"));
+                        assert!(!root.join("Notes/new.md").exists());
+                    } else {
+                        assert_eq!(after, "x\ny\nend");
+                    }
+                    chats.permit("a", &id, true, before.as_deref()).unwrap();
                     asked.push(path);
                 }
                 Event::WriteCancelled { .. } => {}
@@ -664,7 +672,8 @@ mod tests {
         chats.close_all();
         assert!(seen.contains("delta4"));
         assert!(!seen.contains("alpha1") && !seen.contains("gamma3"), "Claude read what the vault forbids");
-        assert_eq!(asked, ["Notes/new.md"]);
+        assert_eq!(asked, ["Notes/new.md", "Notes/todo.md"]);
+        assert_eq!(std::fs::read_to_string(root.join("Notes/todo.md")).unwrap(), "x\r\ny\r\nend");
         assert_eq!(std::fs::read_to_string(root.join("Notes/new.md")).unwrap().trim(), "hello");
     }
 

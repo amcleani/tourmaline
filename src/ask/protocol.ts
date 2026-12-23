@@ -15,8 +15,10 @@ export type AnswerEvent =
   | { kind: "break" }
   /** It looks something up in the vault. */
   | { kind: "lookup" }
-  /** Files it opened (full paths). */
-  | { kind: "opened"; paths: string[] }
+  /** Files it wants to open (full paths), by the use of the tool. */
+  | { kind: "opening"; files: { tool: string; path: string }[] }
+  /** How uses of tools ended; `error`: why one did nothing. */
+  | { kind: "results"; results: { tool: string; error: string | null }[] }
   | { kind: "limits"; session: Limit | null; week: Limit | null }
   /** Anthropic's servers didn't answer; it tries again by itself. */
   | { kind: "retry" }
@@ -32,6 +34,11 @@ function limit(v: unknown): Limit | null {
   const o = object(v);
   if (typeof o.utilization !== "number") return null;
   return { used: o.utilization, resetsAt: typeof o.resetsAt === "number" ? o.resetsAt : null };
+}
+
+function resultText(content: unknown): string {
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => string(object(c).text)).join(" ") : "";
+  return text.replace(/<\/?tool_use_error>/g, "").trim() || "it failed";
 }
 
 export function readLine(line: string): AnswerEvent | null {
@@ -55,11 +62,20 @@ export function readLine(line: string): AnswerEvent | null {
     }
     case "assistant": {
       const content = object(m.message).content;
-      const paths = (Array.isArray(content) ? content : [])
+      const files = (Array.isArray(content) ? content : [])
         .map(object)
         .filter((c) => c.type === "tool_use" && c.name === "Read")
-        .map((c) => string(object(c.input).file_path));
-      return paths.some(Boolean) ? { kind: "opened", paths: paths.filter(Boolean) } : null;
+        .map((c) => ({ tool: string(c.id), path: string(object(c.input).file_path) }))
+        .filter((f) => f.path);
+      return files.length > 0 ? { kind: "opening", files } : null;
+    }
+    case "user": {
+      const content = object(m.message).content;
+      const results = (Array.isArray(content) ? content : [])
+        .map(object)
+        .filter((c) => c.type === "tool_result")
+        .map((c) => ({ tool: string(c.tool_use_id), error: c.is_error === true ? resultText(c.content) : null }));
+      return results.length > 0 ? { kind: "results", results } : null;
     }
     case "rate_limit_event": {
       const windows = object(object(m.rate_limit_info).unifiedWindows);

@@ -75,6 +75,8 @@ export interface AppActions {
   askSummarise: () => void;
   allowChange: () => void;
   refuseChange: () => void;
+  copyAnswer: () => Promise<void>;
+  saveAnswer: () => Promise<void>;
   stopAnswer: () => void;
   newChat: () => void;
   resetPanels: () => void;
@@ -434,6 +436,22 @@ export function appCommands(a: AppActions): Command[] {
       menu: { menu: "Ask", group: 3, order: 4 },
       when: (ctx) => ctx.hasDocument && ctx.askWrite,
       run: a.refuseChange,
+    },
+    {
+      id: "ask.copyAnswer",
+      title: "Copy Claude's last answer",
+      keywords: ["ask", "clipboard", "markdown"],
+      menu: { menu: "Ask", group: 4, order: 1 },
+      when: (ctx) => ctx.hasDocument && ctx.hasChat && !ctx.askBusy,
+      run: a.copyAnswer,
+    },
+    {
+      id: "ask.saveAnswer",
+      title: "Save Claude's last answer as a note on the passage",
+      keywords: ["ask", "highlight", "annotation", "keep"],
+      menu: { menu: "Ask", group: 4, order: 2 },
+      when: (ctx) => ctx.hasDocument && ctx.hasChat && !ctx.askBusy,
+      run: a.saveAnswer,
     },
     {
       id: "ask.stop",

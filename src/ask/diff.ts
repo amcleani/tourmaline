@@ -66,3 +66,13 @@ function withoutDistant(lines: DiffLine[]): DiffLine[] {
   });
   return out;
 }
+
+/**
+ * A line with what can't be seen in it made visible: characters without a
+ * shape of their own or that turn the reading order round, and spaces at its end.
+ */
+export function visible(text: string): string {
+  return text
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u3164]/gu, (c) => (c === "\t" ? c : `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`))
+    .replace(/ +$/, (spaces) => "·".repeat(spaces.length));
+}

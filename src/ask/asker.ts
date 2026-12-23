@@ -1,5 +1,6 @@
 import type { AskContent, AskProcessEvent, AskProcesses, Picture } from "../platform/ask";
 import { BOOK_BUDGET, bookPages, INSTRUCTIONS, openingText, PAPER_BUDGET, questionText, readPaper, vaultInstructions, type Extent, type Paper, type PageOfText, type Turn } from "./context";
+import { decodeChat, encodeChat } from "./chatStore";
 import type { Passage } from "./passage";
 import { readLine, type Limit } from "./protocol";
 import type { AskSettings } from "./settings";
@@ -13,12 +14,16 @@ import type { AskSettings } from "./settings";
 /** A change to a note that Claude asked for. */
 export interface NoteChange {
   id: string;
+  /** The use of the tool that makes it. */
+  tool: string;
   /** In the vault. */
   path: string;
   before: string | null;
   after: string;
   state: "asked" | "allowed" | "refused" | "cancelled" | "failed";
   error: string | null;
+  /** Its texts were too long to keep with the chat. */
+  cut?: boolean;
 }
 
 export interface Message {
@@ -27,6 +32,8 @@ export interface Message {
   about: Passage | null;
   /** The page on screen when it was asked (0-based). */
   page: number;
+  /** The version of the paper (Paper.version) it was asked about. */
+  version: string;
   answer: string;
   state: "answering" | "done" | "stopped" | "failed";
   changes: readonly NoteChange[];
@@ -42,11 +49,11 @@ export interface Chat {
   busy: "reading" | "waiting" | "searching" | "asking" | "writing" | "retrying" | null;
   /** Something the reader should know about what Claude has of the paper. */
   gap: "part" | "scan" | null;
-  /** Why Claude can't use the vault, if it can't. */
-  noVault: string | null;
+  /** Something the reader should know about how Claude may use the vault. */
+  vaultNote: string | null;
 }
 
-export const EMPTY_CHAT: Chat = { messages: [], busy: null, gap: null, noVault: null };
+export const EMPTY_CHAT: Chat = { messages: [], busy: null, gap: null, vaultNote: null };
 
 /** Claude Code processes kept at once; each takes a few hundred MB. */
 const MAX_PROCESSES = 2;
@@ -65,6 +72,13 @@ const AROUND = 2;
 /** The most one question's pictures may take (base64). */
 const MAX_PICTURES = 16_000_000;
 
+/** Where chats are kept between sessions, by paper. */
+export interface ChatKeeper {
+  load(paper: string): Promise<string | null>;
+  /** "" for none. */
+  save(paper: string, chat: string): Promise<void>;
+}
+
 interface Process {
   /** The model, the effort and the version of the paper it was started with. */
   settings: string;
@@ -74,6 +88,8 @@ interface Process {
   sent: Set<number>;
   pictured: Set<number>;
   extent: Extent;
+  /** Files being opened, by the use of the tool. */
+  opening: Map<string, string>;
   used: number;
   idle?: ReturnType<typeof setTimeout>;
   stopping?: ReturnType<typeof setTimeout>;
@@ -93,7 +109,41 @@ export class Asker {
   constructor(
     private platform: AskProcesses,
     private budget = PAPER_BUDGET,
+    private keeper: ChatKeeper | null = null,
   ) {}
+
+  private opened = new Map<string, Promise<void>>();
+  /** Brings back a paper's chat from an earlier session, once. */
+  open(paper: string): Promise<void> {
+    if (!this.keeper) return Promise.resolve();
+    let opening = this.opened.get(paper);
+    if (!opening) {
+      opening = this.keeper
+        .load(paper)
+        .then((json) => {
+          const messages = decodeChat(json).map((m) => ({ ...m, id: this.nextId++ }));
+          // (A chat that came here in the meantime, with `move`, stays.)
+          if (messages.length > 0 && this.chat(paper).messages.length === 0) this.update(paper, { messages });
+        })
+        .catch((e) => console.error("Could not load the chat about this paper", e));
+      this.opened.set(paper, opening);
+    }
+    return opening;
+  }
+
+  private saving: Promise<unknown> = Promise.resolve();
+  private keep(paper: string) {
+    const { keeper } = this;
+    if (!keeper) return;
+    const chat = encodeChat(this.chat(paper));
+    // One after the other, so that the last one stays.
+    this.saving = this.saving.then(() => keeper.save(paper, chat)).catch((e) => console.error("Could not save the chat about this paper", e));
+  }
+  /** Before quitting: what is still being answered is kept as far as it is. */
+  async flush(): Promise<void> {
+    for (const [paper, chat] of this.chats) if (chat.busy) this.keep(paper);
+    await this.saving;
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -141,12 +191,13 @@ export class Asker {
 
   /** `about`: the passage the question is about; `page`: the one on screen. */
   async ask(paper: string, source: Paper, page: number, question: string, settings: AskSettings & { vault?: string | null }, about: Passage | null = null): Promise<void> {
+    if (this.keeper) await this.open(paper);
     if (this.chat(paper).busy || !question.trim()) return;
     const earlier: Turn[] = this.chat(paper)
-      .messages.filter((m) => m.answer.trim())
+      .messages.filter((m) => m.answer.trim() || m.changes.some((c) => c.state === "allowed"))
       .map((m) => ({ about: m.about, question: m.question, answer: m.answer + m.changes.map((c) => (c.state === "allowed" ? `\n(You ${c.before === null ? "created" : "changed"} the note ${c.path}.)` : "")).join("") }));
     const id = this.nextId++;
-    const message: Message = { id, question: question.trim(), about, page, answer: "", changes: [], opened: [], state: "answering", error: null };
+    const message: Message = { id, question: question.trim(), about, page, version: source.version, answer: "", changes: [], opened: [], state: "answering", error: null };
     const vault = settings.vault ?? null;
     this.update(paper, { messages: [...this.chat(paper).messages, message], busy: "reading" });
     try {
@@ -171,7 +222,7 @@ export class Asker {
         const { extent } = read;
         pages = read.pages;
         this.update(paper, { gap: extent.kind === "part" ? "part" : extent.kind === "scan" && !extent.all ? "scan" : null });
-        process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), extent, used: 0 };
+        process = { settings: wanted, vault, sent: new Set(), pictured: new Set(), extent, opening: new Map(), used: 0 };
         opening = `${openingText({ ...source, title }, pages, extent, earlier)}\n\n`;
         // Chats of the page before a reload, which nothing listens to any more.
         await (this.cleared ??= this.platform.closeAll()).catch((e) => {
@@ -273,17 +324,19 @@ export class Asker {
     this.processes.set(paper, process);
     // A vault whose rules can't be read is left alone; the paper can still be asked about.
     let instructions = INSTRUCTIONS;
-    let noVault: string | null = null;
+    let vaultNote: string | null = null;
     if (process.vault !== null) {
       try {
-        instructions += vaultInstructions(process.vault, (await this.platform.vaultRules()) ?? "");
+        const rules = (await this.platform.vaultRules()) ?? "";
+        instructions += vaultInstructions(process.vault, rules);
+        if (rules.endsWith("(cut here)")) vaultNote = "The vault’s CLAUDE.md is too long to send whole: Claude has only its beginning.";
       } catch (e) {
-        noVault = e instanceof Error ? e.message : String(e);
+        vaultNote = `Claude can’t use your notes. ${e instanceof Error ? e.message : String(e)}`;
         process.vault = null;
       }
     }
     if (this.processes.get(paper) !== process) return;
-    this.update(paper, { noVault });
+    this.update(paper, { vaultNote });
     const book = process.extent.kind === "book" ? version : null;
     const options = { model: settings.model, effort: settings.effort, instructions };
     await this.inTurn(paper, () =>
@@ -321,12 +374,12 @@ export class Asker {
       return;
     }
     if (event.type === "write") {
-      const { id, path, before, after } = event;
+      const { id, tool, path, before, after } = event;
       if (!busy || process.stopping) {
         void this.platform.permit(paper, id, false, before).catch(() => {});
         return;
       }
-      const change: NoteChange = { id, path, before, after, state: "asked", error: null };
+      const change: NoteChange = { id, tool, path, before, after, state: "asked", error: null };
       this.updateLast(paper, { changes: [...(this.last(paper)?.changes ?? []), change] }, { busy: "asking" });
       return;
     }
@@ -341,14 +394,23 @@ export class Asker {
     if (!busy) return;
     const answer = this.last(paper)?.answer ?? "";
     if (process.stopping && e.kind !== "done") return;
-    if (e.kind === "text") this.updateLast(paper, { answer: answer + e.text }, { busy: "writing" }, true);
-    else if (e.kind === "lookup") this.update(paper, { busy: "searching" });
-    else if (e.kind === "opened") {
-      const names = e.paths.map((p) => noteName(p, process.vault));
-      this.updateLast(paper, { opened: [...new Set([...(this.last(paper)?.opened ?? []), ...names])] }, {}, true);
+    // While a change waits for the reader, Claude can still be writing the next one.
+    const now = (busy: Chat["busy"]) => ({ busy: this.asked(paper) ? "asking" : busy }) as const;
+    if (e.kind === "text") this.updateLast(paper, { answer: answer + e.text }, now("writing"), true);
+    else if (e.kind === "lookup") this.update(paper, now("searching"));
+    else if (e.kind === "opening") for (const f of e.files) process.opening.set(f.tool, noteName(f.path, process.vault));
+    else if (e.kind === "results") {
+      for (const { tool, error } of e.results) {
+        const name = process.opening.get(tool);
+        process.opening.delete(tool);
+        const opened = this.last(paper)?.opened ?? [];
+        if (name && error === null && !opened.includes(name)) this.updateLast(paper, { opened: [...opened, name] }, {}, true);
+        const change = this.last(paper)?.changes.find((c) => c.tool === tool && c.state === "allowed");
+        if (change && error !== null) this.setChange(paper, change.id, { state: "failed", error });
+      }
     } else if (e.kind === "break") {
       if (answer) this.updateLast(paper, { answer: `${answer.trimEnd()}\n\n` }, {}, true);
-    } else if (e.kind === "retry") this.update(paper, { busy: "retrying" });
+    } else if (e.kind === "retry") this.update(paper, now("retrying"));
     else if (process.stopping) this.finish(paper, "stopped", null);
     else if (e.error) this.finish(paper, "failed", e.error);
     else {
@@ -369,6 +431,7 @@ export class Asker {
     const changes = (this.last(paper)?.changes ?? []).map((c) => (c.state === "asked" ? { ...c, state: "cancelled" as const } : c));
     this.updateLast(paper, { state, error, changes }, { busy: null });
     this.trim(MAX_PROCESSES);
+    this.keep(paper);
   }
 
   private setChange(paper: string, id: string, patch: Partial<NoteChange>) {
@@ -392,6 +455,7 @@ export class Asker {
     this.setChange(paper, id, { state: allow ? "allowed" : "refused" });
     this.platform.permit(paper, id, allow, change.before).catch((e) => {
       this.setChange(paper, id, { state: "failed", error: e instanceof Error ? e.message : String(e) });
+      this.keep(paper);
     });
   }
 
@@ -427,15 +491,24 @@ export class Asker {
     this.end(from);
     // (A stop that was still waiting for its answer.)
     if (this.chat(from).busy) this.finish(from, "stopped", null);
-    if (this.chat(to).messages.length === 0) this.chats.set(to, this.chat(from));
+    const moved = this.chat(from);
     this.chats.delete(from);
+    this.keep(from);
     this.changed();
+    // That id's own chat may still have to be read.
+    void this.open(to).then(() => {
+      if (this.chat(to).messages.length > 0) return;
+      this.chats.set(to, moved);
+      this.keep(to);
+      this.changed();
+    });
   }
 
   /** Forgets the chat about a paper. */
   clear(paper: string) {
     this.end(paper);
     this.chats.delete(paper);
+    this.keep(paper);
     this.changed();
   }
 

@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { getState, setState } from "../platform";
 import { askProcesses, askStatus, type AskStatus } from "../platform/ask";
-import { Asker } from "./asker";
+import { Asker, type ChatKeeper } from "./asker";
 import { decodeAskSettings, DEFAULT_ASK, type AskSettings } from "./settings";
 
+const chatKey = (paper: string) => `ask.chat:${paper}`;
+const chats: ChatKeeper = {
+  load: (paper) => getState(chatKey(paper)),
+  save: (paper, chat) => setState(chatKey(paper), chat),
+};
+
 /** The app's chats. */
-export const useAsker = () => useMemo(() => new Asker(askProcesses()), []);
+export const useAsker = () => useMemo(() => new Asker(askProcesses(), undefined, chats), []);
 
 /**
  * Ask for the whole app: its settings and whether it can work here.
@@ -18,6 +24,11 @@ export function useAsk(asker: Asker, paper: string | null, showing: boolean) {
     const chat = paper ? asker.chat(paper) : null;
     return chat?.busy === "asking" ? "asking" : chat?.busy ? "busy" : chat?.messages.length ? "idle" : "none";
   });
+
+  // An earlier session's chat, when the panel first shows the paper.
+  useEffect(() => {
+    if (showing && paper) void asker.open(paper);
+  }, [asker, showing, paper]);
 
   const [settings, setSettings] = useState<AskSettings | null>(null);
   useEffect(() => {

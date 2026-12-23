@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { mathGeneration, onMathChange, renderMath } from "../math/engine";
 import { openInObsidian } from "../platform";
-import { lineBreakSetting, renderNote } from "./markdown";
+import { lineBreakSetting, renderNote, type Decorate } from "./markdown";
 import { parseWikilink, wikilinkUrl } from "./wikilinks";
 
 function blockLinks(e: React.MouseEvent) {
@@ -28,11 +28,23 @@ export function useMathGeneration(): number {
 // In a list whose items are chosen with the arrow keys (`inList`), links
 // aren't Tab stops of their own: a click still follows one, and the
 // keyboard uses Annotate › Open linked note.
-export function NoteView({ text, className, inList = false }: { text: string; className?: string; inList?: boolean }) {
+// `decorate` puts more into the text (Ask's links to the paper); keep it the
+// same function while it does the same.
+export function NoteView({
+  text,
+  className,
+  inList = false,
+  decorate,
+}: {
+  text: string;
+  className?: string;
+  inList?: boolean;
+  decorate?: Decorate;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const strict = useSyncExternalStore(lineBreakSetting.subscribe, lineBreakSetting.strict);
   // `strict` changes how the same text renders.
-  const rendered = useMemo(() => renderNote(text), [text, strict]);
+  const rendered = useMemo(() => renderNote(text, decorate), [text, strict, decorate]);
   const generation = useMathGeneration();
 
   useEffect(() => {

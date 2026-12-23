@@ -1,7 +1,9 @@
-import { Asker } from "../src/ask/asker";
+import { linkToPaper, pagesIn, PaperText, quotesIn } from "../src/ask/answer";
+import { Asker, type ChatKeeper } from "../src/ask/asker";
+import { decodeChat } from "../src/ask/chatStore";
 import { openingText, questionText, readPaper, type Paper } from "../src/ask/context";
 import { readyQuestion, type Passage } from "../src/ask/passage";
-import { diffLines } from "../src/ask/diff";
+import { diffLines, visible } from "../src/ask/diff";
 import { readLine } from "../src/ask/protocol";
 import { decodeAskSettings, DEFAULT_ASK } from "../src/ask/settings";
 import { clampPanel, decodeWidths, DEFAULT_WIDTHS } from "../src/app/panels";
@@ -158,7 +160,8 @@ describe("chats", () => {
     expect(fake.sent[0]).not.toContain("twotwo");
     expect(asker.chat("a").gap).toBeNull();
     const hash = "ab".repeat(32);
-    fake.line("a", JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: `C:\\data\\ask\\${hash}-columns\\page-0002.txt` } }] } }));
+    fake.line("a", JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "r", name: "Read", input: { file_path: `C:\\data\\ask\\${hash}-columns\\page-0002.txt` } }] } }));
+    fake.line("a", JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "r", content: "x" }] } }));
     answer("a", "This.");
     expect(asker.chat("a").messages[0].opened).toEqual(["p. 2"]);
     fake.saveBook = () => Promise.reject(new Error("saved already"));
@@ -352,12 +355,14 @@ describe("chats", () => {
     fake.answersStop = false;
     asker.move("a", "b");
     expect(asker.chat("a").messages).toEqual([]);
+    await vi.waitFor(() => expect(asker.chat("b").messages).toHaveLength(2));
     expect(asker.chat("b")).toMatchObject({ busy: null, messages: [{ answer: "This." }, { state: "stopped" }] });
     await asker.ask("b", p, 0, "And?", settings);
     expect(fake.sent.at(-1)).toContain("Reader: What?\nYou: This.");
     // A chat the other id has is kept.
     await asker.ask("c", p, 0, "Other?", settings);
     asker.move("c", "b");
+    await new Promise((r) => setTimeout(r));
     expect(asker.chat("b").messages).toHaveLength(3);
   });
 
@@ -395,8 +400,11 @@ describe("the vault", () => {
     fake = new Fake();
     asker = new Asker(fake);
   });
+  let uses = 0;
   const read = (path: string) =>
-    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: path } }] } });
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: `r${++uses}`, name: "Read", input: { file_path: path } }] } });
+  const ended = (tool: string, error?: string) =>
+    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool, content: error ?? "text", ...(error ? { is_error: true } : {}) }] } });
   const lookup = JSON.stringify({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Grep" } } });
 
   it("is read by its own rules, and the notes read are named", async () => {
@@ -409,6 +417,9 @@ describe("the vault", () => {
     fake.line("a", read("c:/users/me/vault/Notes/Bets.md"));
     fake.line("a", read("C:\\Users\\me\\Vault\\Library\\Lee2020.pdf"));
     fake.line("a", read("C:/Users/me/Vault/Notes/Bets.md"));
+    fake.line("a", read("C:/Users/me/Vault/Notes/Secret.md"));
+    for (const n of [3, 2, 1]) fake.line("a", ended(`r${uses - n}`));
+    fake.line("a", ended(`r${uses}`, "<tool_use_error>denied</tool_use_error>"));
     fake.line("a", result("In [[Bets]]."));
     expect(asker.chat("a").messages[0]).toMatchObject({ opened: ["[[Bets]]", "Lee2020.pdf"], answer: "In [[Bets]]." });
   });
@@ -418,12 +429,12 @@ describe("the vault", () => {
     await asker.ask("a", p, 0, "What?", settings);
     expect(fake.vaults).toEqual([false]);
     expect(fake.instructions).not.toContain("vault");
-    expect(asker.chat("a")).toMatchObject({ busy: "waiting", noVault: "settings.json can't be read" });
+    expect(asker.chat("a")).toMatchObject({ busy: "waiting", vaultNote: "Claude can’t use your notes. settings.json can't be read" });
     await asker.ask("b", p, 0, "What?", { ...settings, vault: null });
     expect(fake.vaults).toEqual([false, false]);
   });
 
-  const write = (id: string, before: string | null = "One") => fake.events.get("a")!({ type: "write", id, path: "x.md", before, after: "Two" });
+  const write = (id: string, before: string | null = "One") => fake.events.get("a")!({ type: "write", id, tool: `t${id}`, path: "x.md", before, after: "Two" });
 
   it("is changed only when the reader allows it", async () => {
     await asker.ask("a", p, 0, "Change it", settings);
@@ -433,6 +444,9 @@ describe("the vault", () => {
     expect(asker.asked("a")?.id).toBe("1");
     asker.permit("a", "1", false);
     asker.permit("a", "1", true);
+    expect(asker.chat("a").busy).toBe("asking");
+    // Claude is still writing what it wants next.
+    fake.line("a", lookup);
     expect(asker.chat("a").busy).toBe("asking");
     asker.permit("a", "2", true);
     expect(asker.chat("a").busy).toBe("waiting");
@@ -458,6 +472,25 @@ describe("the vault", () => {
     expect(fake.calls.at(-1)).toBe("permit 4 false");
   });
 
+  it("isn't said to have changed when the change failed", async () => {
+    await asker.ask("a", p, 0, "Change it", settings);
+    write("1");
+    asker.permit("a", "1", true);
+    fake.line("a", ended("t1", "EPERM: not permitted"));
+    expect(asker.chat("a").messages[0].changes[0]).toMatchObject({ state: "failed", error: "EPERM: not permitted" });
+  });
+
+  it("tells when only the start of its rules is sent", async () => {
+    fake.rules = async () => "Rules\n(cut here)";
+    await asker.ask("a", p, 0, "What?", settings);
+    expect(asker.chat("a").vaultNote).toContain("too long");
+  });
+
+  it("has what can't be seen in a change shown", () => {
+    expect(visible("a\u202eb\u200bc\r  ")).toBe("a⟨U+202E⟩b⟨U+200B⟩c⟨U+000D⟩··");
+    expect(visible("\tplain – “text”, é 日本")).toBe("\tplain – “text”, é 日本");
+  });
+
   it("has its changes shown line by line", () => {
     const show = (a: string | null, b: string) => diffLines(a, b).map((l) => ({ same: " ", add: "+", remove: "-", gap: "…" })[l.kind] + l.text);
     expect(show("1\n2\n3\n4\n5\n6\n7", "1\n2\n3\n4\nfive\n6\n7\n8")).toEqual(["…", " 3", " 4", "-5", "+five", " 6", " 7", "+8"]);
@@ -466,6 +499,107 @@ describe("the vault", () => {
     expect(show("a\nb\nc", "a\nc")).toEqual([" a", "-b", " c"]);
     const long = Array.from({ length: 3000 }, (_, i) => `x${i}`);
     expect(diffLines(long.join("\n"), long.map((l) => `${l}!`).join("\n"))).toHaveLength(6000);
+  });
+});
+
+describe("chats between sessions", () => {
+  const settings = { ...DEFAULT_ASK, on: true };
+  const p = paper(["one".repeat(30)]);
+  let kept: Map<string, string>;
+  let keeper: ChatKeeper;
+  beforeEach(() => {
+    kept = new Map();
+    keeper = { load: async (k) => kept.get(k) ?? null, save: async (k, chat) => void kept.set(k, chat) };
+  });
+
+  it("come back, and go on with what was said", async () => {
+    const fake = new Fake();
+    const asker = new Asker(fake, undefined, keeper);
+    const passage: Passage = {
+      kind: "text",
+      text: "a bet",
+      page: 0,
+      before: "x",
+      after: "y",
+      place: { rects: [[0, 1, 2, 3, 4]], start: { item: 1, char: 2 }, end: { item: 1, char: 7 } },
+    };
+    await asker.ask("a", p, 0, "What?", settings, passage);
+    fake.events.get("a")!({ type: "write", id: "1", tool: "t1", path: "x.md", before: null, after: "Hi" });
+    asker.permit("a", "1", true);
+    fake.line("a", result("This."));
+    await asker.ask("a", p, 0, "And?", settings);
+    fake.line("a", delta("Half an ans"));
+    await asker.flush();
+
+    const later = new Fake();
+    const again = new Asker(later, undefined, keeper);
+    await again.open("a");
+    expect(again.chat("a").messages).toMatchObject([
+      { question: "What?", about: passage, version: "v1", answer: "This.", state: "done", changes: [{ path: "x.md", state: "allowed" }] },
+      { question: "And?", answer: "Half an ans", state: "stopped" },
+    ]);
+    await again.ask("a", p, 0, "Go on", settings);
+    expect(later.sent[0]).toContain('Reader: (about "a bet" on page 1) What?\nYou: This.');
+  });
+
+  it("are asked in only once they are back, and are gone when cleared", async () => {
+    kept.set("a", JSON.stringify({ v: 1, messages: [{ question: "Old?", answer: "Old." }] }));
+    const asker = new Asker(new Fake(), undefined, keeper);
+    await asker.ask("a", p, 0, "New?", settings);
+    expect(asker.chat("a").messages.map((m) => m.question)).toEqual(["Old?", "New?"]);
+    asker.clear("a");
+    await asker.flush();
+    expect(kept.get("a")).toBe("");
+  });
+
+  it("go along to the paper's new id", async () => {
+    kept.set("a", JSON.stringify({ v: 1, messages: [{ question: "Old?", answer: "Old." }] }));
+    const asker = new Asker(new Fake(), undefined, keeper);
+    await asker.open("a");
+    asker.move("a", "b");
+    await vi.waitFor(() => expect(kept.get("b")).toContain("Old?"));
+    expect(kept.get("a")).toBe("");
+  });
+
+  it("are read with care", () => {
+    for (const bad of [null, "", "{", "[]", '{"v":2,"messages":[]}', '{"v":1,"messages":[null,3,{},{"question":4}]}']) expect(decodeChat(bad)).toEqual([]);
+    const [m] = decodeChat('{"v":1,"messages":[{"question":"Q","page":-1,"about":{"kind":"odd"},"changes":[{"path":"a.md","state":"asked"}],"opened":[1,"x"],"state":"answering"}]}');
+    expect(m).toMatchObject({ page: 0, about: null, answer: "", opened: ["x"], state: "stopped", changes: [{ state: "cancelled" }] });
+  });
+});
+
+describe("links from an answer to the paper", () => {
+  it("are its page numbers", () => {
+    const html = linkToPaper(20, (n) => (n === 11 ? "xii" : String(n + 1)), new Map());
+    expect(html("See p. 12.")).toBe('See <a href="#" class="ask-link" data-page="11" title="Go to page xii (12)">p. 12</a>.');
+    const pages = (s: string) => [...html(s).matchAll(/data-page="(\d+)"[^>]*>([^<]*)</g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(pages("pp. 3, 7 and 9–10 & p.4")).toEqual(["2:pp. 3", "6:7", "8:9", "9:10", "3:p.4"]);
+    expect(pages("p. 99, its page 3, step. 4, <b>")).toEqual([]);
+    expect(html("p. 99 <b>")).toBe("p. 99 &lt;b&gt;");
+    expect(pagesIn("pp. 3–4, p. 9")).toEqual(new Set([2, 3, 8]));
+  });
+
+  it("are quotations of some length, where only text is", () => {
+    expect(quotesIn('He says "every credence is a bet" and “so be it”, `"not this one in code"`, *"but this one is a quote"*.')).toEqual([
+      "every credence is a bet",
+      "but this one is a quote",
+    ]);
+  });
+
+  it("are found whatever the PDF made of the text", () => {
+    const text = new PaperText([
+      { text: "nothing here at all, only words" },
+      { text: "the efficient cause is a re-lation between events. and more" },
+      { text: "words of the third page. the efficient cause is a relation" },
+    ]);
+    const near = (n: number) => new Set([n]);
+    expect(text.find("The eﬃcient cause is a relation", near(9))).toMatchObject({ page: 1, start: 0 });
+    expect(text.find("the efficient cause is a relation", near(2))).toMatchObject({ page: 2, start: 25 });
+    expect(text.find("efficient cause … events", near(9))).toEqual({ page: 1, start: 4, end: 49 });
+    // On over the page's end: shown as far as the page goes.
+    expect(text.find("and more words of the third", near(9))).toEqual({ page: 1, start: 51, end: 59 });
+    expect(text.find("the final cause is a relation", near(9))).toBeNull();
+    expect(new PaperText([{ text: "" }, { text: "p 2" }]).readable).toBe(false);
   });
 });
 

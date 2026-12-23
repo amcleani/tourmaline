@@ -105,8 +105,21 @@ export interface RenderedNote {
   math: NoteMath[];
 }
 
-export function renderNote(text: string): RenderedNote {
-  const env = { math: [] as NoteMath[] };
+/** Makes HTML of a run of plain text (it must escape it). */
+export type Decorate = (text: string) => string;
+
+// Text outside links goes through `decorate`, if the caller gave one.
+md.renderer.rules.text = (tokens, idx, _options, env) => {
+  const { decorate } = env as { decorate?: Decorate };
+  const { content } = tokens[idx];
+  if (!decorate) return md.utils.escapeHtml(content);
+  let links = 0;
+  for (let i = 0; i < idx; i++) links += tokens[i].type === "link_open" ? 1 : tokens[i].type === "link_close" ? -1 : 0;
+  return links > 0 ? md.utils.escapeHtml(content) : decorate(content);
+};
+
+export function renderNote(text: string, decorate?: Decorate): RenderedNote {
+  const env = { math: [] as NoteMath[], decorate };
   const html = md.render(text, env);
   return { html, math: env.math };
 }
